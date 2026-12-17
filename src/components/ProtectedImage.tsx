@@ -3,6 +3,8 @@ import { Image as ImageIcon } from 'lucide-react';
 
 interface ProtectedImageProps {
   photoId: string;
+  telegramFileId?: string | null;
+  assetUrl?: string | null;
   alt: string;
   token?: string | null;
   requiresAuth?: boolean;
@@ -11,18 +13,31 @@ interface ProtectedImageProps {
 
 export function ProtectedImage({
   photoId,
+  telegramFileId,
+  assetUrl,
   alt,
   token,
   requiresAuth = false,
   className = '',
 }: ProtectedImageProps) {
+  const directUrl = assetUrl
+    ? assetUrl
+    : telegramFileId
+    ? `/api/telegram/file/${encodeURIComponent(telegramFileId)}`
+    : null;
+
   const [src, setSrc] = useState<string | null>(
-    requiresAuth ? null : `/api/photos/${encodeURIComponent(photoId)}/view`
+    directUrl ? directUrl : requiresAuth ? null : `/api/photos/${encodeURIComponent(photoId)}/view`
   );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
+    if (directUrl) {
+      setSrc(directUrl);
+      return;
+    }
+
     if (!requiresAuth) {
       setSrc(`/api/photos/${encodeURIComponent(photoId)}/view`);
       return;
@@ -60,7 +75,7 @@ export function ProtectedImage({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [photoId, token, requiresAuth]);
+  }, [photoId, directUrl, token, requiresAuth]);
 
   if (failed || !src) {
     return (

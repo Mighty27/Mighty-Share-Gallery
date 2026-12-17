@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 100 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -32,6 +36,21 @@ service cloud.firestore {
         && math.abs(ts.toMillis() - request.time.toMillis()) <= 10000;
     }
 
+    function parentFolder(folderId) {
+      return get(/databases/$(database)/documents/folders/$(folderId)).data;
+    }
+
+    function isOwnerOfParentFolder(folderId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/folders/$(folderId))
+        && parentFolder(folderId).ownerId == request.auth.uid;
+    }
+
+    function isFolderPublicParent(folderId) {
+      return exists(/databases/$(database)/documents/folders/$(folderId))
+        && parentFolder(folderId).isPublic == true;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -46,6 +65,117 @@ service cloud.firestore {
         && data.email.size() <= 160
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data, folderId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'name', 'description', 'isPublic', 'ownerId', 'ownerName',
+          'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'name', 'description', 'isPublic', 'ownerId', 'ownerName',
+          'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == folderId
+        && isValidId(data.id)
+        && isValidSlug(data.slug)
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.description is string
+        && data.description.size() <= 300
+        && data.isPublic is bool
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.photoCount is int
+        && data.photoCount >= 0
+        && data.totalBytes is int
+        && data.totalBytes >= 0
+        && data.rawCount is int
+        && data.rawCount >= 0
+        && data.coverTelegramFileId is string
+        && data.coverTelegramFileId.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolderOwnerMeta(data, folderId) {
+      return data.keys().hasAll(['folderId', 'ownerId', 'activeGalleryKey', 'updatedAt'])
+        && data.keys().hasOnly(['folderId', 'ownerId', 'activeGalleryKey', 'updatedAt'])
+        && data.folderId is string
+        && data.folderId == folderId
+        && isValidId(data.folderId)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.activeGalleryKey is string
+        && isValidId(data.activeGalleryKey)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolderPin(data, folderId) {
+      return data.keys().hasAll(['folderId', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['folderId', 'ownerId', 'createdAt'])
+        && data.folderId is string
+        && data.folderId == folderId
+        && isValidId(data.folderId)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPhoto(data, folderId, photoId) {
+      return data.keys().hasAll([
+          'id', 'folderId', 'ownerId', 'title', 'originalFilename', 'originalFormat',
+          'wasRaw', 'fileSize', 'width', 'height', 'storageProvider', 'telegramFileId',
+          'metadataPreserved', 'exif', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'folderId', 'ownerId', 'title', 'originalFilename', 'originalFormat',
+          'wasRaw', 'fileSize', 'width', 'height', 'storageProvider', 'telegramFileId',
+          'metadataPreserved', 'exif', 'createdAt'
+        ])
+        && data.id is string
+        && data.id == photoId
+        && isValidId(data.id)
+        && data.folderId is string
+        && data.folderId == folderId
+        && isValidId(data.folderId)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.originalFilename is string
+        && data.originalFilename.size() >= 1
+        && data.originalFilename.size() <= 220
+        && data.originalFormat is string
+        && data.originalFormat.size() >= 1
+        && data.originalFormat.size() <= 24
+        && data.wasRaw is bool
+        && data.fileSize is int
+        && data.fileSize >= 0
+        && data.width is int
+        && data.width >= 0
+        && data.height is int
+        && data.height >= 0
+        && data.storageProvider in ['telegram', 'showcase']
+        && data.telegramFileId is string
+        && data.telegramFileId.size() <= 300
+        && data.metadataPreserved is bool
+        && data.exif is map
+        && data.exif.keys().hasOnly([
+          'make', 'model', 'lens', 'focalLength', 'aperture', 'shutterSpeed',
+          'iso', 'dateTimeOriginal', 'colorSpace', 'artist', 'copyright',
+          'gpsLatitude', 'gpsLongitude'
+        ])
+        && data.createdAt is timestamp;
     }
 
     match /users/{userId} {
@@ -67,6 +197,101 @@ service cloud.firestore {
         && isRecentServerTime(incoming().updatedAt);
 
       allow delete: if false;
+    }
+
+    match /folders/{folderId} {
+      allow get: if isValidId(folderId);
+      allow list: if true;
+
+      allow create: if isSignedIn()
+        && isValidId(folderId)
+        && isValidFolder(incoming(), folderId)
+        && incoming().ownerId == request.auth.uid
+        && isRecentServerTime(incoming().createdAt)
+        && isRecentServerTime(incoming().updatedAt);
+
+      allow update: if isSignedIn()
+        && isValidId(folderId)
+        && existing().ownerId == request.auth.uid
+        && isValidFolder(incoming(), folderId)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'isPublic', 'photoCount', 'totalBytes',
+          'rawCount', 'coverTelegramFileId', 'updatedAt'
+        ])
+        && incoming().id == existing().id
+        && incoming().slug == existing().slug
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && isRecentServerTime(incoming().updatedAt);
+
+      allow delete: if isSignedIn()
+        && isValidId(folderId)
+        && existing().ownerId == request.auth.uid;
+
+      match /ownerMeta/{docId} {
+        allow get: if isValidId(folderId) && docId == 'config' && isOwnerOfParentFolder(folderId);
+        allow list: if false;
+
+        allow create: if isValidId(folderId)
+          && docId == 'config'
+          && isOwnerOfParentFolder(folderId)
+          && isValidFolderOwnerMeta(incoming(), folderId)
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow update: if isValidId(folderId)
+          && docId == 'config'
+          && isOwnerOfParentFolder(folderId)
+          && isValidFolderOwnerMeta(incoming(), folderId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['activeGalleryKey', 'updatedAt'])
+          && incoming().folderId == existing().folderId
+          && incoming().ownerId == existing().ownerId
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isValidId(folderId) && docId == 'config' && isOwnerOfParentFolder(folderId);
+      }
+
+      match /pins/{pinHash} {
+        allow get: if isValidId(folderId) && isValidId(pinHash);
+        allow list: if false;
+
+        allow create: if isValidId(folderId)
+          && isValidId(pinHash)
+          && isOwnerOfParentFolder(folderId)
+          && isValidFolderPin(incoming(), folderId)
+          && isRecentServerTime(incoming().createdAt);
+
+        allow update: if false;
+
+        allow delete: if isValidId(folderId) && isValidId(pinHash) && isOwnerOfParentFolder(folderId);
+      }
+
+      match /galleries/{galleryKey}/photos/{photoId} {
+        allow get: if isValidId(folderId) && isValidId(galleryKey) && isValidId(photoId) && (
+          (galleryKey == 'public' && isFolderPublicParent(folderId))
+          || isOwnerOfParentFolder(folderId)
+          || (galleryKey != 'public' && exists(/databases/$(database)/documents/folders/$(folderId)/pins/$(galleryKey)))
+        );
+
+        allow list: if isValidId(folderId) && isValidId(galleryKey) && (
+          (galleryKey == 'public' && isFolderPublicParent(folderId))
+          || isOwnerOfParentFolder(folderId)
+          || (galleryKey != 'public' && exists(/databases/$(database)/documents/folders/$(folderId)/pins/$(galleryKey)))
+        );
+
+        allow create: if isValidId(folderId)
+          && isValidId(galleryKey)
+          && isValidId(photoId)
+          && isOwnerOfParentFolder(folderId)
+          && isValidPhoto(incoming(), folderId, photoId)
+          && isRecentServerTime(incoming().createdAt);
+
+        allow update: if false;
+
+        allow delete: if isValidId(folderId)
+          && isValidId(galleryKey)
+          && isValidId(photoId)
+          && isOwnerOfParentFolder(folderId);
+      }
     }
   }
 }

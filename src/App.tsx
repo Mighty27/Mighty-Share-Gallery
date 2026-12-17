@@ -22,6 +22,16 @@ import {
 } from './types';
 import { onIdTokenChanged, signOut } from 'firebase/auth';
 import { auth, syncUserProfileToFirestore } from './firebase';
+import {
+  deleteFolderRecord,
+  deletePhotoFromFolder,
+  getFolderBySlug,
+  getOwnerGalleryKey,
+  listDiscoverableFolders,
+  listFolderPhotos,
+  listMyFolders,
+  listPublicPhotos,
+} from './services/firestoreGallery';
 import { ProtectedImage } from './components/ProtectedImage';
 import { LightboxModal } from './components/LightboxModal';
 import { PinGateModal } from './components/PinGateModal';
@@ -101,66 +111,65 @@ export default function App() {
   );
 
   const fetchFolders = useCallback(
-    async (tokenOverride?: string | null) => {
+    async (uidOverride?: string | null) => {
       try {
-        const headers: HeadersInit = {};
-        const tok = tokenOverride ?? userToken;
-        if (tok) headers.Authorization = `Bearer ${tok}`;
-        const resp = await fetch('/api/folders', { headers });
-        if (resp.ok) {
-          const data = (await resp.json()) as { folders: FolderItem[] };
-          setFolders(data.folders || []);
-          return data.folders || [];
-        }
+        const uid = uidOverride === undefined ? currentUser?.id : uidOverride;
+        const list = await listDiscoverableFolders(uid);
+        setFolders(list);
+        return list;
       } catch {
-        // ignore
+        return [];
       }
-      return [];
     },
-    [userToken]
+    [currentUser?.id]
   );
 
   const fetchMyFolders = useCallback(
-    async (tokenOverride?: string | null) => {
-      const tok = tokenOverride ?? userToken;
-      if (!tok) {
+    async (uidOverride?: string | null) => {
+      const uid = uidOverride === undefined ? currentUser?.id : uidOverride;
+      if (!uid) {
         setMyFolders([]);
         return;
       }
       setLoadingMyFolders(true);
       try {
-        const resp = await fetch('/api/my/folders', {
-          headers: { Authorization: `Bearer ${tok}` },
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { folders: FolderItem[] };
-          setMyFolders(data.folders || []);
-        }
+        const list = await listMyFolders(uid);
+        setMyFolders(list);
+      } catch {
+        // ErrorBoundary / toast fallback
       } finally {
         setLoadingMyFolders(false);
       }
     },
-    [userToken]
+    [currentUser?.id]
   );
 
   const fetchPublicPhotos = useCallback(async () => {
     setLoadingPublic(true);
     try {
-      const resp = await fetch('/api/photos/public');
-      if (resp.ok) {
-        const data = (await resp.json()) as { photos: PhotoItem[] };
-        setPublicPhotos(data.photos || []);
-      }
+      const list = await listPublicPhotos();
+      setPublicPhotos(list);
+    } catch {
+      // ignore
     } finally {
       setLoadingPublic(false);
     }
   }, []);
 
   const openFolderWithToken = useCallback(
-    async (folder: FolderItem, explicitToken?: string) => {
-      const ownerTok = folder.isOwner ? userToken : null;
-      const tokenToUse = ownerTok || explicitToken || folderTokens[folder.id] || null;
-      if (!folder.isPublic && !tokenToUse) {
+    async (folder: FolderItem, explicitGalleryKey?: string) => {
+      let galleryKey: string | null = folder.isPublic ? 'public' : explicitGalleryKey || folderTokens[folder.id] || null;
+
+      if (!folder.isPublic && !galleryKey && folder.isOwner) {
+        try {
+          galleryKey = await getOwnerGalleryKey(folder.id);
+          setFolderTokens((prev) => ({ ...prev, [folder.id]: galleryKey! }));
+        } catch {
+          galleryKey = null;
+        }
+      }
+
+      if (!folder.isPublic && !galleryKey) {
         setPinTargetFolder(folder);
         return;
       }
@@ -169,31 +178,16 @@ export default function App() {
       setActiveTab('folders');
       setLoadingFolderPhotos(true);
       try {
-        const headers: HeadersInit = {};
-        if (tokenToUse) headers.Authorization = `Bearer ${tokenToUse}`;
-        const resp = await fetch(`/api/folders/${encodeURIComponent(folder.id)}/photos`, {
-          headers,
-        });
-        if (resp.status === 403 || resp.status === 401) {
-          setActiveFolder(null);
-          setPinTargetFolder(folder);
-          return;
-        }
-        if (resp.ok) {
-          const data = (await resp.json()) as {
-            folder?: FolderItem;
-            photos: PhotoItem[];
-          };
-          if (data.folder) {
-            setActiveFolder((prev) => (prev ? { ...prev, ...data.folder } : folder));
-          }
-          setFolderPhotos(data.photos || []);
-        }
+        const photosList = await listFolderPhotos(folder.id, galleryKey!);
+        setFolderPhotos(photosList);
+      } catch {
+        setActiveFolder(null);
+        setPinTargetFolder(folder);
       } finally {
         setLoadingFolderPhotos(false);
       }
     },
-    [userToken, folderTokens]
+    [folderTokens]
   );
 
   useEffect(() => {
@@ -209,8 +203,8 @@ export default function App() {
           setAuthReady(true);
           syncUserProfileToFirestore(fbUser).catch(() => {});
           fetchAuthStatus(token);
-          fetchFolders(token);
-          fetchMyFolders(token);
+          fetchFolders(fbUser.uid);
+          fetchMyFolders(fbUser.uid);
         } catch {
           setUserToken(null);
           setCurrentUser(null);
@@ -227,27 +221,15 @@ export default function App() {
     });
 
     fetchPublicPhotos();
-    fetchFolders().then(async (loadedFolders) => {
+    fetchFolders(null).then(async (loadedFolders) => {
       const params = new URLSearchParams(window.location.search);
       const slug = params.get('folder');
       if (slug) {
-        const match = loadedFolders.find((f) => f.slug === slug);
+        const match = loadedFolders.find((f) => f.slug === slug) || (await getFolderBySlug(slug, auth.currentUser?.uid));
         if (match) {
           setActiveTab('folders');
           if (match.isPublic) openFolderWithToken(match);
           else setPinTargetFolder(match);
-        } else {
-          try {
-            const resp = await fetch(`/api/folders/by-slug/${encodeURIComponent(slug)}`);
-            if (resp.ok) {
-              const data = (await resp.json()) as { folder: FolderItem };
-              setActiveTab('folders');
-              if (data.folder.isPublic) openFolderWithToken(data.folder);
-              else setPinTargetFolder(data.folder);
-            }
-          } catch {
-            // ignore
-          }
         }
       }
     });
@@ -281,18 +263,24 @@ export default function App() {
   );
 
   const handleDownloadPhoto = async (photo: PhotoItem) => {
-    const { token, requiresAuth } = getEffectiveTokenForPhoto(photo);
+    const base = photo.originalFilename.replace(/\.[^.]+$/, '') || photo.title || 'foto';
+    const fileName = `${base}.jpg`;
+
+    let fetchUrl: string;
     const headers: HeadersInit = {};
-    if (requiresAuth && token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (photo.assetUrl) {
+      fetchUrl = photo.assetUrl;
+    } else if (photo.telegramFileId) {
+      fetchUrl = `/api/telegram/file/${encodeURIComponent(photo.telegramFileId)}?download=1&name=${encodeURIComponent(fileName)}`;
+    } else {
+      const { token, requiresAuth } = getEffectiveTokenForPhoto(photo);
+      if (requiresAuth && token) headers.Authorization = `Bearer ${token}`;
+      fetchUrl = `/api/photos/${encodeURIComponent(photo.id)}/download`;
     }
 
-    const resp = await fetch(`/api/photos/${encodeURIComponent(photo.id)}/download`, {
-      headers,
-    });
-
+    const resp = await fetch(fetchUrl, { headers });
     if (!resp.ok) {
-      showToast('Gagal mengunduh foto. Pastikan akses folder masih aktif.');
+      showToast('Gagal mengunduh foto. Pastikan konfigurasi Telegram aktif.');
       return;
     }
 
@@ -300,8 +288,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const base = photo.originalFilename.replace(/\.[^.]+$/, '') || photo.title || 'foto';
-    a.download = `${base}.jpg`;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -309,31 +296,30 @@ export default function App() {
   };
 
   const handleDeletePhoto = async (photo: PhotoItem) => {
-    if (!userToken) return;
-    const resp = await fetch(`/api/photos/${encodeURIComponent(photo.id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${userToken}` },
-    });
-    if (resp.ok) {
+    if (!currentUser) return;
+    const folder =
+      myFolders.find((f) => f.id === photo.folderId) ||
+      folders.find((f) => f.id === photo.folderId);
+    if (!folder) return;
+
+    try {
+      const galleryKey = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+      await deletePhotoFromFolder({ folder, galleryKey, photo });
       setLightboxPhoto(null);
       setPublicPhotos((prev) => prev.filter((p) => p.id !== photo.id));
       setFolderPhotos((prev) => prev.filter((p) => p.id !== photo.id));
       fetchFolders();
       fetchMyFolders();
       showToast('Foto berhasil dihapus.');
-    } else {
-      const data = (await resp.json().catch(() => ({}))) as { error?: string };
-      showToast(data.error || 'Tidak memiliki izin menghapus foto ini.');
+    } catch {
+      showToast('Tidak memiliki izin menghapus foto ini.');
     }
   };
 
   const handleDeleteFolder = async (folder: FolderItem) => {
-    if (!userToken) return;
-    const resp = await fetch(`/api/folders/${encodeURIComponent(folder.id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${userToken}` },
-    });
-    if (resp.ok) {
+    if (!currentUser) return;
+    try {
+      await deleteFolderRecord(folder.id);
       if (activeFolder?.id === folder.id) {
         setActiveFolder(null);
         setFolderPhotos([]);
@@ -342,9 +328,8 @@ export default function App() {
       fetchMyFolders();
       fetchPublicPhotos();
       showToast(`Folder "${folder.name}" dihapus.`);
-    } else {
-      const data = (await resp.json().catch(() => ({}))) as { error?: string };
-      showToast(data.error || 'Gagal menghapus folder.');
+    } catch {
+      showToast('Gagal menghapus folder.');
     }
   };
 
@@ -565,6 +550,8 @@ export default function App() {
                     >
                       <ProtectedImage
                         photoId={photo.id}
+                        telegramFileId={photo.telegramFileId}
+                        assetUrl={photo.assetUrl}
                         alt={photo.title}
                         className="w-full h-auto object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                       />
@@ -642,7 +629,7 @@ export default function App() {
                       {activeFolder.isPublic ? 'Folder Publik' : 'Folder Privat (PIN Terverifikasi)'}
                       {' · '}
                       {folderPhotos.length} foto
-                      {activeFolder.ownerEmail ? ` · Oleh ${activeFolder.ownerEmail}` : ''}
+                      {activeFolder.ownerName ? ` · Oleh ${activeFolder.ownerName}` : ''}
                     </p>
                   </div>
 
@@ -721,9 +708,11 @@ export default function App() {
                           >
                             <ProtectedImage
                               photoId={photo.id}
+                              telegramFileId={photo.telegramFileId}
+                              assetUrl={photo.assetUrl}
                               alt={photo.title}
                               token={authInfo.token}
-                              requiresAuth={authInfo.requiresAuth}
+                              requiresAuth={false}
                               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                             />
                           </div>
@@ -798,12 +787,13 @@ export default function App() {
                           onClick={() => openFolderWithToken(folder)}
                           className="aspect-[16/10] bg-zinc-100 relative overflow-hidden cursor-pointer flex items-center justify-center"
                         >
-                          {isUnlocked && folder.coverPhotoId ? (
+                          {isUnlocked && (folder.coverPhotoId || folder.coverTelegramFileId) ? (
                             <ProtectedImage
-                              photoId={folder.coverPhotoId}
+                              photoId={folder.coverPhotoId || folder.id}
+                              telegramFileId={folder.coverTelegramFileId || folder.coverPhotoId}
                               alt={folder.name}
                               token={previewToken}
-                              requiresAuth={!folder.isPublic}
+                              requiresAuth={false}
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -1015,8 +1005,8 @@ export default function App() {
           setCurrentUser(user);
           setAuthModalOpen(false);
           fetchAuthStatus(token);
-          fetchFolders(token);
-          fetchMyFolders(token);
+          fetchFolders(user.id);
+          fetchMyFolders(user.id);
           if (openUploadAfterAuth) {
             setOpenUploadAfterAuth(false);
             setUploadOpen(true);
@@ -1024,10 +1014,11 @@ export default function App() {
         }}
       />
 
-      {userToken && (
+      {userToken && currentUser && (
         <>
           <UploadModal
             isOpen={uploadOpen}
+            user={currentUser}
             adminToken={userToken}
             folders={myFolders}
             initialFolderId={uploadInitialFolderId || activeFolder?.id}
@@ -1049,10 +1040,17 @@ export default function App() {
 
           <FolderFormModal
             isOpen={folderFormOpen}
-            adminToken={userToken}
+            user={currentUser}
             editingFolder={editingFolder}
             onClose={() => setFolderFormOpen(false)}
-            onSaved={() => {
+            onSaved={(savedFolderId) => {
+              if (savedFolderId) {
+                setFolderTokens((prev) => {
+                  const next = { ...prev };
+                  delete next[savedFolderId];
+                  return next;
+                });
+              }
               fetchFolders();
               fetchMyFolders();
               fetchPublicPhotos();

@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Lock, ShieldCheck, X } from 'lucide-react';
+import { verifyFolderPin } from '../services/firestoreGallery';
 import type { FolderItem } from '../types';
 
 interface PinGateModalProps {
   folder: FolderItem | null;
   onClose: () => void;
-  onUnlocked: (folderId: string, token: string) => void;
+  onUnlocked: (folderId: string, galleryKey: string) => void;
 }
 
 export function PinGateModal({ folder, onClose, onUnlocked }: PinGateModalProps) {
@@ -26,20 +27,15 @@ export function PinGateModal({ folder, onClose, onUnlocked }: PinGateModalProps)
     setError(null);
 
     try {
-      const resp = await fetch(`/api/folders/${encodeURIComponent(folder.id)}/unlock`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pin.trim() }),
-      });
-      const data = (await resp.json()) as { token?: string; error?: string };
-      if (!resp.ok || !data.token) {
-        setError(data.error || 'PIN folder tidak cocok.');
+      const verifiedKey = await verifyFolderPin(folder.id, pin.trim());
+      if (!verifiedKey) {
+        setError('PIN folder salah. Akses ditolak.');
         return;
       }
       setPin('');
-      onUnlocked(folder.id, data.token);
+      onUnlocked(folder.id, verifiedKey);
     } catch {
-      setError('Gagal menghubungi server untuk memverifikasi PIN.');
+      setError('Gagal memverifikasi PIN folder.');
     } finally {
       setSubmitting(false);
     }

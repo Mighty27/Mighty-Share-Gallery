@@ -854,6 +854,81 @@ app.post('/api/convert', singleConvertUpload.single('file'), async (req, res) =>
   }
 });
 
+// Telegram direct upload endpoint (shared contract with Netlify Function)
+app.post('/api/telegram/upload', requireUser, singleConvertUpload.single('photo'), async (req, res) => {
+  const file = req.file;
+  if (!file) {
+    res.status(400).json({ error: 'Berkas foto tidak ditemukan.' });
+    return;
+  }
+
+  const rawFilename =
+    typeof req.body?.filename === 'string' && req.body.filename.trim()
+      ? req.body.filename.trim()
+      : file.originalname || 'photo.jpg';
+  const outName = cleanDownloadFilename(rawFilename, 'photo');
+  const caption =
+    typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 1000) : outName;
+
+  try {
+    const stored = await storeConvertedPhoto(file.buffer, file.buffer, outName, caption);
+    const localTokenId =
+      stored.localPath ? `local_${path.basename(stored.localPath, '.jpg')}` : null;
+    res.status(201).json({
+      storageProvider: stored.storageProvider,
+      telegramFileId: stored.telegramFileId || localTokenId || '',
+      fileSize: stored.finalSize,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal mengirim berkas ke Bot Telegram.',
+    });
+  }
+});
+
+// Telegram file proxy endpoint (shared contract with Netlify Function)
+app.get('/api/telegram/file/:fileId', async (req, res) => {
+  const fileId = String(req.params.fileId || '').trim();
+  if (!fileId || !/^[a-zA-Z0-9_-]{8,256}$/.test(fileId)) {
+    res.status(400).json({ error: 'ID berkas tidak valid.' });
+    return;
+  }
+
+  const download = req.query.download === '1';
+  const rawName = typeof req.query.name === 'string' ? req.query.name : 'photo.jpg';
+  const downloadName = cleanDownloadFilename(rawName, 'photo');
+
+  if (fileId.startsWith('local_')) {
+    const safeId = fileId.slice(6).replace(/[^a-zA-Z0-9_-]/g, '');
+    const absLocal = resolveSafeStoragePath(path.join('storage', 'photos', `${safeId}.jpg`));
+    if (absLocal && fs.existsSync(absLocal)) {
+      res.setHeader('Content-Type', 'image/jpeg');
+      if (download) {
+        res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+      }
+      res.sendFile(absLocal);
+      return;
+    }
+    res.status(404).json({ error: 'Berkas lokal tidak ditemukan.' });
+    return;
+  }
+
+  try {
+    const buf = await fetchFromTelegram(fileId);
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    if (download) {
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+      res.setHeader('Content-Length', String(buf.length));
+    }
+    res.send(buf);
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal mengambil berkas dari Telegram.',
+    });
+  }
+});
+
 // Global error handler for multer / unexpected errors
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err && typeof err === 'object' && 'code' in err) {

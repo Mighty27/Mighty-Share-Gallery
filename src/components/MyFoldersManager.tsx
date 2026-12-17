@@ -203,12 +203,13 @@ export function MyFoldersManager({
                     onClick={() => onOpenFolder(folder)}
                     className="w-24 h-16 rounded-xl bg-zinc-100 overflow-hidden shrink-0 flex items-center justify-center cursor-pointer"
                   >
-                    {folder.coverPhotoId ? (
+                    {folder.coverPhotoId || folder.coverTelegramFileId ? (
                       <ProtectedImage
-                        photoId={folder.coverPhotoId}
+                        photoId={folder.coverPhotoId || folder.id}
+                        telegramFileId={folder.coverTelegramFileId || folder.coverPhotoId}
                         alt={folder.name}
                         token={userToken}
-                        requiresAuth={!folder.isPublic}
+                        requiresAuth={false}
                         className="w-full h-full object-cover"
                       />
                     ) : folder.isPublic ? (

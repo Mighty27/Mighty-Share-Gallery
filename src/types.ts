@@ -23,6 +23,7 @@ export interface UserAccount {
 export interface PhotoItem {
   id: string;
   folderId: string;
+  ownerId?: string;
   title: string;
   originalFilename: string;
   originalFormat: string;
@@ -31,6 +32,8 @@ export interface PhotoItem {
   width: number | null;
   height: number | null;
   storageProvider: 'telegram' | 'local' | 'showcase' | string;
+  telegramFileId?: string;
+  assetUrl?: string;
   metadataPreserved: boolean;
   exif: ExifSummary;
   createdAt: string;
@@ -44,11 +47,14 @@ export interface FolderItem {
   isPublic: boolean;
   unlocked: boolean;
   isOwner?: boolean;
-  ownerEmail?: string | null;
+  ownerId?: string;
+  ownerName?: string | null;
   photoCount: number;
   totalBytes?: number;
   rawCount?: number;
   coverPhotoId: string | null;
+  coverTelegramFileId?: string;
+  coverAssetUrl?: string;
   createdAt: string;
 }
 

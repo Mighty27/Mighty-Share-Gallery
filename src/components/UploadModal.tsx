@@ -7,18 +7,27 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { formatBytes, type AuthStatus, type FolderItem, type UploadFileProgress } from '../types';
+import { auth } from '../firebase';
+import {
+  addPhotoToFolder,
+  createFolderRecord,
+  getOwnerGalleryKey,
+} from '../services/firestoreGallery';
+import { convertFileToFullQualityJpg, RAW_EXT_SET } from '../utils/clientConverter';
+import {
+  formatBytes,
+  type AuthStatus,
+  type FolderItem,
+  type UploadFileProgress,
+  type UserAccount,
+} from '../types';
 
 const ACCEPT_ALL_IMAGES_AND_RAW =
   'image/*,.dng,.cr2,.cr3,.nef,.nrw,.arw,.srf,.sr2,.raf,.orf,.rw2,.rwl,.pef,.srw,.3fr,.raw,.dcr,.kdc,.mrw,.erf,.mef,.x3f,.iiq,.heic,.heif,.avif,.tiff,.tif,.webp,.bmp,.exr,.png,.jpg,.jpeg';
 
-const RAW_EXT_SET = new Set([
-  'dng', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'raf', 'orf', 'rw2',
-  'rwl', 'pef', 'srw', '3fr', 'raw', 'dcr', 'kdc', 'mrw', 'erf', 'mef', 'x3f', 'iiq',
-]);
-
 interface UploadModalProps {
   isOpen: boolean;
+  user: UserAccount;
   adminToken: string;
   folders: FolderItem[];
   initialFolderId?: string;
@@ -30,6 +39,7 @@ interface UploadModalProps {
 
 export function UploadModal({
   isOpen,
+  user,
   adminToken,
   folders,
   initialFolderId,
@@ -123,49 +133,50 @@ export function UploadModal({
     setFileProgresses((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const updateFileState = (
+    idx: number,
+    patch: Partial<Pick<UploadFileProgress, 'stage' | 'percent' | 'message'>>
+  ) => {
+    setFileProgresses((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+    );
+  };
+
   const handleCreateQuickFolder = async () => {
-    if (!newFolderName.trim()) {
-      setErrorMsg('Nama folder baru tidak boleh kosong.');
+    if (newFolderName.trim().length < 2) {
+      setErrorMsg('Nama folder baru minimal 2 karakter.');
       return;
     }
-    if (!newFolderPublic && newFolderPin.trim().length < 4) {
-      setErrorMsg('PIN folder privat minimal 4 karakter.');
+    if (!newFolderPublic && (newFolderPin.trim().length < 4 || newFolderPin.trim().length > 12)) {
+      setErrorMsg('PIN folder privat harus 4 hingga 12 karakter.');
       return;
     }
     setSavingFolder(true);
     setErrorMsg(null);
     try {
-      const resp = await fetch('/api/folders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          name: newFolderName.trim(),
-          isPublic: newFolderPublic,
-          pin: newFolderPublic ? '' : newFolderPin.trim(),
-        }),
+      const created = await createFolderRecord({
+        name: newFolderName.trim(),
+        description: '',
+        isPublic: newFolderPublic,
+        pin: newFolderPublic ? '' : newFolderPin.trim(),
+        ownerId: user.id,
+        ownerName: user.name || user.email.split('@')[0] || 'Fotografer',
       });
-      const data = (await resp.json()) as { folder?: FolderItem; error?: string };
-      if (!resp.ok || !data.folder) {
-        setErrorMsg(data.error || 'Gagal membuat folder baru.');
-        return;
-      }
-      onFolderCreated(data.folder);
-      setSelectedFolderId(data.folder.id);
+      onFolderCreated(created);
+      setSelectedFolderId(created.id);
       setCreatingFolder(false);
       setNewFolderName('');
       setNewFolderPin('');
     } catch {
-      setErrorMsg('Gagal menghubungi server saat membuat folder.');
+      setErrorMsg('Gagal membuat folder baru di Firestore.');
     } finally {
       setSavingFolder(false);
     }
   };
 
   const startUpload = async () => {
-    if (!selectedFolderId) {
+    const targetFolder = folders.find((f) => f.id === selectedFolderId);
+    if (!targetFolder) {
       setErrorMsg('Pilih folder tujuan terlebih dahulu.');
       return;
     }
@@ -176,173 +187,184 @@ export function UploadModal({
 
     setIsUploading(true);
     setErrorMsg(null);
-    setBatchStatus('Mengunggah berkas ke server...');
+    setBatchStatus('Mempersiapkan unggahan & memeriksa kunci folder...');
     setOverallPercent(2);
 
-    const jobId =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `job_${Date.now()}`;
+    let galleryKey = targetFolder.isPublic ? 'public' : 'public';
+    try {
+      galleryKey = targetFolder.isPublic
+        ? 'public'
+        : await getOwnerGalleryKey(targetFolder.id);
+    } catch {
+      setErrorMsg('Gagal membaca konfigurasi folder.');
+      setIsUploading(false);
+      return;
+    }
 
-    // Connect authenticated SSE progress stream via fetch ReadableStream
-    const sseAbort = new AbortController();
-    const listenSse = async () => {
+    const total = files.length;
+    let successCount = 0;
+    let failCount = 0;
+    let lastError = '';
+
+    for (let i = 0; i < total; i++) {
+      const file = files[i];
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const isRaw = RAW_EXT_SET.has(ext);
+      const baseWeight = (i / total) * 100;
+      const slice = 100 / total;
+
       try {
-        const resp = await fetch(`/api/upload/progress/${encodeURIComponent(jobId)}`, {
-          headers: { Authorization: `Bearer ${adminToken}` },
-          signal: sseAbort.signal,
+        updateFileState(i, {
+          stage: 'metadata',
+          percent: 15,
+          message: isRaw
+            ? `RAW (${ext.toUpperCase()}) terdeteksi — membaca EXIF...`
+            : 'Mengekstrak metadata EXIF...',
         });
-        if (!resp.body) return;
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
+        setBatchStatus(`[${i + 1}/${total}] Membaca metadata ${file.name}...`);
+        setOverallPercent(Math.max(2, Math.round(baseWeight + slice * 0.15)));
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() || '';
+        updateFileState(i, {
+          stage: 'converting',
+          percent: 38,
+          message: isRaw
+            ? `Auto-konversi RAW ${ext.toUpperCase()} → JPG + EXIF...`
+            : 'Mengonversi ke JPG Kualitas Penuh + EXIF...',
+        });
+        setBatchStatus(`[${i + 1}/${total}] Mengonversi ${file.name} ke JPG + EXIF...`);
+        setOverallPercent(Math.round(baseWeight + slice * 0.38));
 
-          for (const frame of frames) {
-            const dataLine = frame
-              .split('\n')
-              .find((l) => l.startsWith('data: '));
-            if (!dataLine) continue;
+        const converted = await convertFileToFullQualityJpg(file);
+        const title = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || file.name;
+        const cleanJpgName = `${file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_') || 'photo'}.jpg`;
+        const caption = `${title} · Folder: ${targetFolder.name} · Asal: ${converted.originalFormat}`;
+
+        updateFileState(i, {
+          stage: 'uploading_telegram',
+          percent: 55,
+          message: 'Mengarsipkan ke Bot Telegram...',
+        });
+        setBatchStatus(`[${i + 1}/${total}] Mengirim ${cleanJpgName} ke Bot Telegram...`);
+
+        const freshToken = (await auth.currentUser?.getIdToken()) || adminToken;
+        const fd = new FormData();
+        fd.append('photo', converted.blob, cleanJpgName);
+        fd.append('filename', cleanJpgName);
+        fd.append('caption', caption);
+
+        const startTime = Date.now();
+        const tgResult = await new Promise<{
+          storageProvider: string;
+          telegramFileId: string;
+          fileSize: number;
+        }>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/telegram/upload');
+          xhr.setRequestHeader('Authorization', `Bearer ${freshToken}`);
+
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              const ratio = ev.loaded / ev.total;
+              const filePct = Math.round(55 + ratio * 38);
+              updateFileState(i, {
+                stage: 'uploading_telegram',
+                percent: filePct,
+                message: 'Mengirim ke Bot Telegram...',
+              });
+              setOverallPercent(Math.round(baseWeight + slice * (0.55 + ratio * 0.38)));
+              const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
+              const mbps = ev.loaded / (1024 * 1024) / elapsed;
+              setTransferSpeedText(
+                `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)} · ${mbps.toFixed(1)} MB/s`
+              );
+            }
+          };
+
+          xhr.onload = () => {
             try {
-              const evt = JSON.parse(dataLine.slice(6)) as {
-                fileIndex?: number;
-                totalFiles?: number;
-                stage?: UploadFileProgress['stage'];
-                percent?: number;
-                message?: string;
-                uploadedCount?: number;
-                failedCount?: number;
+              const parsed = JSON.parse(xhr.responseText || '{}') as {
+                storageProvider?: string;
+                telegramFileId?: string;
+                fileSize?: number;
+                error?: string;
               };
-              if (typeof evt.fileIndex === 'number' && evt.stage) {
-                const idx = evt.fileIndex;
-                const total = evt.totalFiles || files.length;
-                setFileProgresses((prev) =>
-                  prev.map((item, i) =>
-                    i === idx
-                      ? {
-                          ...item,
-                          stage: evt.stage!,
-                          percent: evt.percent ?? item.percent,
-                          message: evt.message ?? item.message,
-                        }
-                      : item
+              if (xhr.status >= 200 && xhr.status < 300 && parsed.telegramFileId) {
+                resolve({
+                  storageProvider: parsed.storageProvider || 'telegram',
+                  telegramFileId: parsed.telegramFileId,
+                  fileSize: parsed.fileSize || converted.blob.size,
+                });
+              } else {
+                reject(
+                  new Error(
+                    parsed.error ||
+                      `Gagal menyimpan ke Telegram (HTTP ${xhr.status}).`
                   )
                 );
-                // Map server processing (45% -> 100%)
-                const completedWeight = idx + ((evt.percent ?? 50) / 100);
-                const mapped = Math.min(100, Math.round(45 + (completedWeight / total) * 55));
-                setOverallPercent((prev) => Math.max(prev, mapped));
-                if (evt.message) {
-                  setBatchStatus(`[${idx + 1}/${total}] ${evt.message}`);
-                }
               }
             } catch {
-              // Ignore partial JSON frame
+              reject(new Error('Endpoint /api/telegram/upload tidak merespons JSON valid.'));
             }
-          }
-        }
-      } catch {
-        // Stream closed cleanly on abort or completion
+          };
+
+          xhr.onerror = () => reject(new Error('Koneksi jaringan terputus saat mengunggah.'));
+          xhr.send(fd);
+        });
+
+        await addPhotoToFolder({
+          folder: targetFolder,
+          galleryKey,
+          ownerId: user.id,
+          title,
+          originalFilename: file.name,
+          originalFormat: converted.originalFormat,
+          wasRaw: converted.wasRaw,
+          fileSize: tgResult.fileSize,
+          width: converted.width,
+          height: converted.height,
+          telegramFileId: tgResult.telegramFileId,
+          metadataPreserved: converted.metadataPreserved,
+          exif: converted.exif,
+        });
+
+        successCount++;
+        updateFileState(i, {
+          stage: 'done',
+          percent: 100,
+          message:
+            tgResult.storageProvider === 'telegram'
+              ? 'Tersimpan di Bot Telegram (JPG + EXIF)'
+              : 'Tersimpan di penyimpanan lokal (JPG + EXIF)',
+        });
+        setOverallPercent(Math.round(((i + 1) / total) * 100));
+      } catch (err) {
+        failCount++;
+        const msg = err instanceof Error ? err.message : 'Gagal memproses berkas.';
+        lastError = msg;
+        updateFileState(i, {
+          stage: 'error',
+          percent: 100,
+          message: msg,
+        });
       }
-    };
-
-    listenSse();
-
-    try {
-      const formData = new FormData();
-      formData.append('folderId', selectedFolderId);
-      formData.append('jobId', jobId);
-      for (const file of files) {
-        formData.append('photos', file);
-      }
-
-      const startTime = Date.now();
-      const uploadResult = await new Promise<{
-        ok: boolean;
-        status: number;
-        body: { photos?: unknown[]; errors?: { filename: string; error: string }[]; error?: string };
-      }>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/upload');
-        xhr.setRequestHeader('Authorization', `Bearer ${adminToken}`);
-
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && ev.total > 0) {
-            const rawPct = ev.loaded / ev.total;
-            const scaledPct = Math.max(4, Math.round(rawPct * 45));
-            setOverallPercent((prev) => Math.max(prev, scaledPct));
-
-            const elapsedSec = Math.max(0.2, (Date.now() - startTime) / 1000);
-            const mbPerSec = (ev.loaded / (1024 * 1024)) / elapsedSec;
-            setTransferSpeedText(
-              `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)} · ${mbPerSec.toFixed(1)} MB/s`
-            );
-
-            setFileProgresses((prev) =>
-              prev.map((item) =>
-                item.stage === 'queued' || item.stage === 'uploading'
-                  ? {
-                      ...item,
-                      stage: 'uploading',
-                      percent: Math.round(rawPct * 45),
-                      message: 'Mengirim data ke server...',
-                    }
-                  : item
-              )
-            );
-
-            if (rawPct >= 0.99) {
-              setBatchStatus('Memproses konversi RAW → JPG 100% & mengirim ke Bot Telegram...');
-            }
-          }
-        };
-
-        xhr.onload = () => {
-          try {
-            const parsed = JSON.parse(xhr.responseText || '{}');
-            resolve({
-              ok: xhr.status >= 200 && xhr.status < 300,
-              status: xhr.status,
-              body: parsed,
-            });
-          } catch {
-            resolve({
-              ok: false,
-              status: xhr.status,
-              body: { error: 'Respons server tidak valid.' },
-            });
-          }
-        };
-
-        xhr.onerror = () => reject(new Error('Koneksi jaringan terputus saat mengunggah.'));
-        xhr.send(formData);
-      });
-
-      if (!uploadResult.ok) {
-        setErrorMsg(uploadResult.body.error || 'Sebagian atau seluruh berkas gagal diunggah.');
-      } else {
-        const count = uploadResult.body.photos?.length || files.length;
-        const errCount = uploadResult.body.errors?.length || 0;
-        setOverallPercent(100);
-        setBatchStatus(
-          errCount > 0
-            ? `${count} foto berhasil disimpan (${errCount} berkas gagal).`
-            : `${count} foto selesai dikonversi ke JPG 100% dengan metadata terjaga.`
-        );
-        onUploadComplete(selectedFolderId);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunggah berkas.');
-    } finally {
-      setIsUploading(false);
-      setTimeout(() => sseAbort.abort(), 600);
     }
+
+    if (failCount > 0 && successCount === 0) {
+      setErrorMsg(lastError || 'Seluruh berkas gagal diunggah.');
+      setBatchStatus(null);
+    } else if (failCount > 0) {
+      setErrorMsg(lastError);
+      setBatchStatus(`${successCount} foto berhasil diarsipkan (${failCount} berkas gagal).`);
+      onUploadComplete(targetFolder.id);
+    } else {
+      setOverallPercent(100);
+      setBatchStatus(
+        `${successCount} foto selesai dikonversi ke JPG kualitas penuh dengan metadata EXIF terjaga.`
+      );
+      onUploadComplete(targetFolder.id);
+    }
+
+    setIsUploading(false);
   };
 
   const resetAndClose = () => {
@@ -374,8 +396,8 @@ export function UploadModal({
             </h2>
             <p className="text-xs text-zinc-500 mt-0.5">
               {telegramStatus.configured
-                ? `Penyimpanan Bot Telegram aktif${telegramStatus.botUsername ? ` (@${telegramStatus.botUsername})` : ''} · Konversi JPG 100% + EXIF Terjaga`
-                : 'Mode Pratinjau Lokal (atur TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID di Secrets untuk arsip Bot Telegram)'}
+                ? `Penyimpanan Bot Telegram aktif${telegramStatus.botUsername ? ` (@${telegramStatus.botUsername})` : ''} · Konversi JPG + EXIF Terjaga`
+                : 'Pastikan TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID aktif pada Environment Variables'}
             </p>
           </div>
           <button
@@ -412,6 +434,7 @@ export function UploadModal({
               <div className="p-4 bg-zinc-50 border border-zinc-200 rounded-xl space-y-3">
                 <input
                   type="text"
+                  maxLength={80}
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value)}
                   placeholder="Nama folder (mis. Pernikahan Raka & Tari)"
@@ -438,6 +461,7 @@ export function UploadModal({
                 {!newFolderPublic && (
                   <input
                     type="text"
+                    maxLength={12}
                     value={newFolderPin}
                     onChange={(e) => setNewFolderPin(e.target.value)}
                     placeholder="Kode PIN folder (4-12 karakter)"
@@ -554,7 +578,7 @@ export function UploadModal({
                   {Array.from(
                     new Set(fileProgresses.filter((f) => f.isRaw).map((f) => f.format))
                   ).join(', ')}
-                  ) — akan dikonversi otomatis ke JPG kualitas 100% dengan metadata EXIF asli tetap utuh.
+                  ) — akan dikonversi otomatis ke JPG kualitas penuh dengan metadata EXIF asli tetap utuh.
                 </div>
               )}
 

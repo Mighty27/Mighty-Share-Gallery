@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { AlertCircle, CheckCircle2, Download, FileImage, RefreshCw } from 'lucide-react';
+import { convertFileToFullQualityJpg } from '../utils/clientConverter';
 import { formatBytes, formatExifLine, type ExifSummary } from '../types';
 
 interface ConversionResultState {
@@ -34,80 +35,27 @@ export function RawConverterView() {
     setResult(null);
     setError(null);
     setConverting(true);
-    setProgressPct(8);
+    setProgressPct(15);
 
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-
-      const response = await new Promise<{
-        ok: boolean;
-        blob: Blob;
-        summaryHeader: string | null;
-        errorText?: string;
-      }>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/convert');
-        xhr.responseType = 'blob';
-
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && ev.total > 0) {
-            setProgressPct(Math.max(10, Math.round((ev.loaded / ev.total) * 70)));
-          }
-        };
-
-        xhr.onload = async () => {
-          const summaryHeader = xhr.getResponseHeader('X-Conversion-Summary');
-          if (xhr.status >= 200 && xhr.status < 300) {
-            setProgressPct(100);
-            resolve({ ok: true, blob: xhr.response as Blob, summaryHeader });
-          } else {
-            let errMsg = 'Gagal mengonversi berkas.';
-            try {
-              const txt = await (xhr.response as Blob).text();
-              const json = JSON.parse(txt) as { error?: string };
-              if (json.error) errMsg = json.error;
-            } catch {
-              // ignore
-            }
-            resolve({ ok: false, blob: xhr.response as Blob, summaryHeader: null, errorText: errMsg });
-          }
-        };
-
-        xhr.onerror = () => reject(new Error('Koneksi terputus saat mengonversi berkas.'));
-        xhr.send(formData);
-      });
-
-      if (!response.ok) {
-        setError(response.errorText || 'Format berkas tidak dapat diproses.');
-        return;
-      }
-
-      let meta: Omit<ConversionResultState, 'previewUrl'> = {
+      setProgressPct(45);
+      const converted = await convertFileToFullQualityJpg(file, 25 * 1024 * 1024);
+      setProgressPct(100);
+      const previewUrl = URL.createObjectURL(converted.blob);
+      setResult({
         originalFilename: file.name,
         outputFilename: `${file.name.replace(/\.[^.]+$/, '')}.jpg`,
-        originalFormat: file.name.split('.').pop()?.toUpperCase() || 'RAW',
-        wasRaw: false,
-        width: 0,
-        height: 0,
-        fileSize: response.blob.size,
-        metadataPreserved: true,
-        exif: {},
-      };
-
-      if (response.summaryHeader) {
-        try {
-          const decoded = JSON.parse(atob(response.summaryHeader)) as Partial<ConversionResultState>;
-          meta = { ...meta, ...decoded };
-        } catch {
-          // fallback
-        }
-      }
-
-      const previewUrl = URL.createObjectURL(response.blob);
-      setResult({ ...meta, previewUrl });
+        originalFormat: converted.originalFormat,
+        wasRaw: converted.wasRaw,
+        width: converted.width,
+        height: converted.height,
+        fileSize: converted.blob.size,
+        metadataPreserved: converted.metadataPreserved,
+        exif: converted.exif,
+        previewUrl,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat konversi.');
+      setError(err instanceof Error ? err.message : 'Format berkas tidak dapat diproses.');
     } finally {
       setConverting(false);
     }

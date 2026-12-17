@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { FolderPlus, ShieldCheck, X } from 'lucide-react';
-import type { FolderItem } from '../types';
+import { createFolderRecord, updateFolderRecord } from '../services/firestoreGallery';
+import type { FolderItem, UserAccount } from '../types';
 
 interface FolderFormModalProps {
   isOpen: boolean;
-  adminToken: string;
+  user: UserAccount;
   editingFolder: FolderItem | null;
   onClose: () => void;
   onSaved: (folderId?: string) => void;
@@ -12,7 +13,7 @@ interface FolderFormModalProps {
 
 export function FolderFormModal({
   isOpen,
-  adminToken,
+  user,
   editingFolder,
   onClose,
   onSaved,
@@ -47,50 +48,51 @@ export function FolderFormModal({
     e.preventDefault();
     setError(null);
 
-    if (name.trim().length < 2) {
-      setError('Nama folder minimal 2 karakter.');
+    if (name.trim().length < 2 || name.trim().length > 80) {
+      setError('Nama folder harus 2 hingga 80 karakter.');
       return;
     }
 
     const switchingToPrivate = editingFolder ? editingFolder.isPublic && !isPublic : !isPublic;
-    if (!isPublic && (switchingToPrivate || !editingFolder) && pin.trim().length < 4) {
+    if (!isPublic && (switchingToPrivate || !editingFolder) && (pin.trim().length < 4 || pin.trim().length > 12)) {
       setError('PIN folder privat harus 4 hingga 12 karakter.');
       return;
     }
-    if (!isPublic && pin.trim().length > 0 && pin.trim().length < 4) {
-      setError('PIN baru minimal 4 karakter.');
+    if (!isPublic && pin.trim().length > 0 && (pin.trim().length < 4 || pin.trim().length > 12)) {
+      setError('PIN baru harus 4 hingga 12 karakter.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const url = editingFolder
-        ? `/api/folders/${encodeURIComponent(editingFolder.id)}`
-        : '/api/folders';
-      const method = editingFolder ? 'PATCH' : 'POST';
-
-      const resp = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
+      if (editingFolder) {
+        await updateFolderRecord({
+          folder: editingFolder,
           name: name.trim(),
           description: description.trim(),
           isPublic,
           pin: isPublic ? '' : pin.trim(),
-        }),
-      });
-      const data = (await resp.json()) as { folder?: FolderItem; error?: string };
-      if (!resp.ok) {
-        setError(data.error || 'Gagal menyimpan folder.');
-        return;
+          ownerId: user.id,
+        });
+        onSaved(editingFolder.id);
+      } else {
+        const created = await createFolderRecord({
+          name: name.trim(),
+          description: description.trim(),
+          isPublic,
+          pin: isPublic ? '' : pin.trim(),
+          ownerId: user.id,
+          ownerName: user.name || user.email.split('@')[0] || 'Fotografer',
+        });
+        onSaved(created.id);
       }
-      onSaved(data.folder?.id || editingFolder?.id);
       onClose();
-    } catch {
-      setError('Gagal menghubungi server.');
+    } catch (err) {
+      setError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'Gagal menyimpan folder. Pastikan Anda sudah masuk dan memiliki izin.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -129,6 +131,7 @@ export function FolderFormModal({
             <input
               id="folder-name-input"
               type="text"
+              maxLength={80}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Mis. Sesi Klien Bandung 2026"
@@ -143,6 +146,7 @@ export function FolderFormModal({
             <textarea
               id="folder-desc-input"
               rows={2}
+              maxLength={300}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Keterangan singkat untuk tamu atau klien..."
@@ -188,6 +192,7 @@ export function FolderFormModal({
               <input
                 id="folder-pin-set"
                 type="text"
+                maxLength={12}
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
                 placeholder="Contoh: 482910"

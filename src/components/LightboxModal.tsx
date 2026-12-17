@@ -141,6 +141,8 @@ export function LightboxModal({
         <div className="max-w-full max-h-full flex items-center justify-center">
           <ProtectedImage
             photoId={photo.id}
+            telegramFileId={photo.telegramFileId}
+            assetUrl={photo.assetUrl}
             alt={photo.title}
             token={token}
             requiresAuth={requiresAuth}

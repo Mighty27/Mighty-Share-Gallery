@@ -37,12 +37,250 @@
         }
       },
       "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Publicly discoverable shared folder directory entry without PIN secrets or owner email PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoCount": {
+          "type": "integer"
+        },
+        "totalBytes": {
+          "type": "integer"
+        },
+        "rawCount": {
+          "type": "integer"
+        },
+        "coverTelegramFileId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "name",
+        "description",
+        "isPublic",
+        "ownerId",
+        "ownerName",
+        "photoCount",
+        "totalBytes",
+        "rawCount",
+        "coverTelegramFileId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FolderOwnerMeta": {
+      "title": "FolderOwnerMeta",
+      "description": "Private owner-only configuration storing the active gallery partition key for a folder.",
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeGalleryKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["folderId", "ownerId", "activeGalleryKey", "updatedAt"]
+    },
+    "FolderPin": {
+      "title": "FolderPin",
+      "description": "Hashed PIN capability document authorizing scoped access to a private folder gallery.",
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["folderId", "ownerId", "createdAt"]
+    },
+    "Photo": {
+      "title": "Photo",
+      "description": "Photo metadata record inside a public or PIN-keyed folder gallery partition.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "originalFilename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "originalFormat": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "wasRaw": {
+          "type": "boolean"
+        },
+        "fileSize": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "storageProvider": {
+          "type": "string",
+          "enum": ["telegram", "showcase"]
+        },
+        "telegramFileId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "metadataPreserved": {
+          "type": "boolean"
+        },
+        "exif": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "folderId",
+        "ownerId",
+        "title",
+        "originalFilename",
+        "originalFormat",
+        "wasRaw",
+        "fileSize",
+        "width",
+        "height",
+        "storageProvider",
+        "telegramFileId",
+        "metadataPreserved",
+        "exif",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private owner-only user profile document keyed by Firebase Auth UID."
+    },
+    "/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Discoverable shared folder directory entry without PIN hashes or owner PII."
+    },
+    "/folders/{folderId}/ownerMeta/{docId}": {
+      "schema": { "$ref": "#/entities/FolderOwnerMeta" },
+      "description": "Owner-only config document storing activeGalleryKey for a folder."
+    },
+    "/folders/{folderId}/pins/{pinHash}": {
+      "schema": { "$ref": "#/entities/FolderPin" },
+      "description": "Hashed PIN capability document enabling isolated guest unlock via getDoc."
+    },
+    "/folders/{folderId}/galleries/{galleryKey}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/Photo" },
+      "description": "Photos partitioned under 'public' or the folder's secret PIN hash."
     }
   }
 }
