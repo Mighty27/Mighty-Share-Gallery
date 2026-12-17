@@ -287,6 +287,8 @@ export function UploadModal({
                 telegramFileId?: string;
                 fileSize?: number;
                 error?: string;
+                errorMessage?: string;
+                message?: string;
               };
               if (xhr.status >= 200 && xhr.status < 300 && parsed.telegramFileId) {
                 resolve({
@@ -295,15 +297,20 @@ export function UploadModal({
                   fileSize: parsed.fileSize || converted.blob.size,
                 });
               } else {
+                const detail = parsed.error || parsed.errorMessage || parsed.message;
                 reject(
                   new Error(
-                    parsed.error ||
+                    detail ||
                       `Gagal menyimpan ke Telegram (HTTP ${xhr.status}).`
                   )
                 );
               }
             } catch {
-              reject(new Error('Endpoint /api/telegram/upload tidak merespons JSON valid.'));
+              reject(
+                new Error(
+                  `Endpoint /api/telegram/upload merespons HTTP ${xhr.status} (bukan JSON valid).`
+                )
+              );
             }
           };
 

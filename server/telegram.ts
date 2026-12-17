@@ -94,15 +94,23 @@ export async function storeConvertedPhoto(
       method: 'POST',
       body: form,
     });
-    const tgJson = (await tgResp.json()) as {
-      ok: boolean;
+    const tgRawText = await tgResp.text();
+    let tgJson: {
+      ok?: boolean;
       description?: string;
       result?: { document?: { file_id?: string } };
-    };
+    } = {};
+    try {
+      tgJson = JSON.parse(tgRawText);
+    } catch {
+      tgJson = {};
+    }
 
     if (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id) {
       throw new Error(
-        `Gagal mengirim ke Bot Telegram: ${tgJson.description || tgResp.statusText}`
+        `Gagal mengirim ke Bot Telegram: ${
+          tgJson.description || tgResp.statusText || `HTTP ${tgResp.status}`
+        }`
       );
     }
 

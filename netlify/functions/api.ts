@@ -1,25 +1,97 @@
-import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import crypto from 'node:crypto';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-function getFirebaseAdminApp(): App | null {
-  const projectId = firebaseConfig?.projectId?.trim();
-  if (!projectId || projectId === 'remixed-project-id') return null;
-  return getApps().length ? getApp() : initializeApp({ projectId });
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAt = 0;
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+
+  const resp = await fetch(GOOGLE_CERTS_URL);
+  if (!resp.ok) {
+    throw new Error(`Gagal memuat sertifikat publik Firebase (HTTP ${resp.status}).`);
+  }
+
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+
+  const certs = (await resp.json()) as Record<string, string>;
+  cachedCerts = certs;
+  certsExpiresAt = now + Math.max(60, maxAgeSec) * 1000;
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const json = Buffer.from(padded, 'base64').toString('utf8');
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64UrlBytes(segment: string): Buffer | null {
+  try {
+    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+    return Buffer.from(padded, 'base64');
+  } catch {
+    return null;
+  }
 }
 
 async function verifyCallerUid(req: Request): Promise<string | null> {
   const authHeader = req.headers.get('authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
-  if (!token || token.split('.').length !== 3) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
 
-  const adminApp = getFirebaseAdminApp();
-  if (!adminApp) return null;
+  const projectId = firebaseConfig?.projectId?.trim();
+  if (!projectId || projectId === 'remixed-project-id') return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+  }>(payloadB64);
+  const signature = decodeBase64UrlBytes(sigB64);
+
+  if (!header || !payload || !signature) return null;
+  if (header.alg !== 'RS256' || !header.kid) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== projectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) {
+    return null;
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
 
   try {
-    const decoded = await getAuth(adminApp).verifyIdToken(token);
-    return decoded.uid;
+    const certs = await getGooglePublicCerts();
+    const certPem = certs[header.kid];
+    if (!certPem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const valid = verifier.verify(certPem, signature);
+    return valid ? payload.sub : null;
   } catch {
     return null;
   }
@@ -46,7 +118,8 @@ async function getTelegramStatus() {
   }
   try {
     const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/getMe`);
-    const data = (await resp.json()) as {
+    const raw = await resp.text();
+    const data = JSON.parse(raw) as {
       ok: boolean;
       result?: { username?: string };
       description?: string;
@@ -106,7 +179,7 @@ export default async function handler(req: Request): Promise<Response> {
     const uid = await verifyCallerUid(req);
     if (!uid) {
       return jsonResponse(
-        { error: 'Silakan masuk dengan akun Firebase Anda terlebih dahulu.' },
+        { error: 'Sesi masuk tidak valid atau kedaluwarsa. Silakan masuk ulang.' },
         401
       );
     }
@@ -138,26 +211,39 @@ export default async function handler(req: Request): Promise<Response> {
       const captionRaw = formData.get('caption');
       const caption = typeof captionRaw === 'string' ? captionRaw.slice(0, 1000) : outputName;
 
+      // Materialize fresh Blob bytes so Node/Undici FormData never stalls on Request streams
+      const photoBytes = new Uint8Array(await fileEntry.arrayBuffer());
+      const freshBlob = new Blob([photoBytes], { type: 'image/jpeg' });
+
       const tgForm = new FormData();
       tgForm.append('chat_id', env.chatId);
       tgForm.append('caption', caption);
       tgForm.append('disable_notification', 'true');
-      tgForm.append('document', fileEntry, outputName);
+      tgForm.append('document', freshBlob, outputName);
 
       const tgResp = await fetch(`https://api.telegram.org/bot${env.botToken}/sendDocument`, {
         method: 'POST',
         body: tgForm,
       });
-      const tgJson = (await tgResp.json()) as {
-        ok: boolean;
+
+      const tgRawText = await tgResp.text();
+      let tgJson: {
+        ok?: boolean;
         description?: string;
         result?: { document?: { file_id?: string } };
-      };
+      } = {};
+      try {
+        tgJson = JSON.parse(tgRawText);
+      } catch {
+        tgJson = {};
+      }
 
       if (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id) {
         return jsonResponse(
           {
-            error: `Gagal mengirim ke Bot Telegram: ${tgJson.description || tgResp.statusText}`,
+            error: `Gagal mengirim ke Bot Telegram: ${
+              tgJson.description || tgResp.statusText || `HTTP ${tgResp.status}`
+            }`,
           },
           502
         );
@@ -167,7 +253,7 @@ export default async function handler(req: Request): Promise<Response> {
         {
           storageProvider: 'telegram',
           telegramFileId: tgJson.result.document.file_id,
-          fileSize: fileEntry.size,
+          fileSize: photoBytes.byteLength,
         },
         201
       );
@@ -202,15 +288,25 @@ export default async function handler(req: Request): Promise<Response> {
       const metaResp = await fetch(
         `https://api.telegram.org/bot${env.botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
       );
-      const metaJson = (await metaResp.json()) as {
-        ok: boolean;
+      const metaRaw = await metaResp.text();
+      let metaJson: {
+        ok?: boolean;
         description?: string;
         result?: { file_path?: string };
-      };
+      } = {};
+      try {
+        metaJson = JSON.parse(metaRaw);
+      } catch {
+        metaJson = {};
+      }
 
       if (!metaResp.ok || !metaJson.ok || !metaJson.result?.file_path) {
         return jsonResponse(
-          { error: metaJson.description || 'Gagal mengambil berkas dari Telegram.' },
+          {
+            error:
+              metaJson.description ||
+              `Gagal mengambil metadata berkas dari Telegram (HTTP ${metaResp.status}).`,
+          },
           502
         );
       }
@@ -219,7 +315,10 @@ export default async function handler(req: Request): Promise<Response> {
         `https://api.telegram.org/file/bot${env.botToken}/${metaJson.result.file_path}`
       );
       if (!binResp.ok || !binResp.body) {
-        return jsonResponse({ error: 'Gagal mengunduh gambar dari Telegram.' }, 502);
+        return jsonResponse(
+          { error: `Gagal mengunduh gambar dari Telegram (HTTP ${binResp.status}).` },
+          502
+        );
       }
 
       const headers = new Headers();

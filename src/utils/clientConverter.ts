@@ -246,24 +246,39 @@ async function decodeImageBitmapFromBytes(
 
 async function encodeCanvasAsJpeg(
   bitmap: ImageBitmap,
-  maxBytes: number
+  maxBytes: number,
+  strictCap: boolean
 ): Promise<{ bytes: Uint8Array; width: number; height: number }> {
-  const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Browser tidak mendukung Canvas 2D.');
-  ctx.drawImage(bitmap, 0, 0);
+  const scales = strictCap ? [1.0, 0.85, 0.72, 0.6, 0.48] : [1.0];
+  const qualities = strictCap ? [0.96, 0.9, 0.84, 0.78] : [1.0, 0.96, 0.92, 0.86, 0.8];
 
-  for (const quality of [1.0, 0.96, 0.92, 0.86, 0.8]) {
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
-    );
-    if (blob && (blob.size <= maxBytes || quality === 0.8)) {
-      const buf = new Uint8Array(await blob.arrayBuffer());
-      return { bytes: buf, width: bitmap.width, height: bitmap.height };
+  let lastResult: { bytes: Uint8Array; width: number; height: number } | null = null;
+
+  for (const scale of scales) {
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser tidak mendukung Canvas 2D.');
+    ctx.drawImage(bitmap, 0, 0, w, h);
+
+    for (const quality of qualities) {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+      );
+      if (blob) {
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        lastResult = { bytes: buf, width: w, height: h };
+        if (buf.length <= maxBytes) {
+          return lastResult;
+        }
+      }
     }
   }
+
+  if (lastResult) return lastResult;
   throw new Error('Gagal mengonversi gambar ke JPG.');
 }
 
@@ -274,14 +289,16 @@ function isRunningOnNetlifyHost(): boolean {
 
 export async function convertFileToFullQualityJpg(
   file: File,
-  maxTargetBytes = 5 * 1024 * 1024
+  maxTargetBytes?: number
 ): Promise<ClientConvertedImage> {
+  const onNetlify = isRunningOnNetlifyHost();
+  const effectiveMaxBytes = maxTargetBytes ?? (onNetlify ? 3.8 * 1024 * 1024 : 18 * 1024 * 1024);
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   const wasRaw = RAW_EXT_SET.has(ext);
   const originalFormat = (ext || 'IMG').toUpperCase();
 
-  // Try backend /api/convert on Node server (or small files) first when not hitting Netlify 6MB ceiling
-  const canUseServerConvert = !isRunningOnNetlifyHost() || file.size <= 4 * 1024 * 1024;
+  // Try backend /api/convert on Node server (or small files) first when not hitting Netlify ceiling
+  const canUseServerConvert = !onNetlify || file.size <= 3.5 * 1024 * 1024;
   if (canUseServerConvert && (wasRaw || ext === 'heic' || ext === 'heif' || ext === 'tif' || ext === 'tiff')) {
     try {
       const fd = new FormData();
@@ -298,7 +315,7 @@ export async function convertFileToFullQualityJpg(
             // ignore
           }
         }
-        if (!isRunningOnNetlifyHost() || blob.size <= maxTargetBytes) {
+        if (!onNetlify || blob.size <= effectiveMaxBytes) {
           return {
             blob,
             width: meta.width || 0,
@@ -336,6 +353,27 @@ export async function convertFileToFullQualityJpg(
 
   const exifSummary = cleanExifSummary(rawTags);
 
+  // If already a standard JPEG within size limits, preserve 100% original bytes & EXIF untouched
+  if (!wasRaw && (ext === 'jpg' || ext === 'jpeg') && rawBytes.length <= effectiveMaxBytes) {
+    try {
+      const probeBitmap = await decodeImageBitmapFromBytes(rawBytes, 'image/jpeg');
+      const width = probeBitmap.width;
+      const height = probeBitmap.height;
+      probeBitmap.close();
+      return {
+        blob: new Blob([rawBytes], { type: 'image/jpeg' }),
+        width,
+        height,
+        originalFormat,
+        wasRaw: false,
+        metadataPreserved: true,
+        exif: exifSummary,
+      };
+    } catch {
+      // Fall through to canvas decode if needed
+    }
+  }
+
   let bitmap: ImageBitmap | null = null;
   if (wasRaw) {
     const embeddedJpeg = extractLargestEmbeddedJpeg(rawBytes);
@@ -350,16 +388,20 @@ export async function convertFileToFullQualityJpg(
   }
 
   try {
-    const encoded = await encodeCanvasAsJpeg(bitmap, maxTargetBytes);
+    const encoded = await encodeCanvasAsJpeg(bitmap, effectiveMaxBytes, onNetlify);
     const withExif = injectExifBrowser(encoded.bytes, rawTags, encoded.width, encoded.height);
-    const finalBlob = new Blob([new Uint8Array(withExif.bytes)], { type: 'image/jpeg' });
+    const finalBytes =
+      withExif.bytes.length <= effectiveMaxBytes ? withExif.bytes : encoded.bytes;
+    const finalBlob = new Blob([new Uint8Array(finalBytes)], { type: 'image/jpeg' });
     return {
       blob: finalBlob,
       width: encoded.width,
       height: encoded.height,
       originalFormat,
       wasRaw,
-      metadataPreserved: withExif.preserved || Object.keys(exifSummary).length > 0,
+      metadataPreserved:
+        (finalBytes === withExif.bytes && withExif.preserved) ||
+        Object.keys(exifSummary).length > 0,
       exif: exifSummary,
     };
   } finally {
