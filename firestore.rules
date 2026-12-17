@@ -27,6 +27,11 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isRecentServerTime(ts) {
+      return ts is timestamp
+        && math.abs(ts.toMillis() - request.time.toMillis()) <= 10000;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -50,8 +55,8 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && isRecentServerTime(incoming().createdAt)
+        && isRecentServerTime(incoming().updatedAt);
 
       allow update: if isValidId(userId)
         && isOwner(userId)
@@ -59,7 +64,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && isRecentServerTime(incoming().updatedAt);
 
       allow delete: if false;
     }

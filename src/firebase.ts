@@ -81,8 +81,9 @@ async function testConnection() {
 testConnection();
 
 const UID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const profileSyncQueues = new Map<string, Promise<void>>();
 
-export async function syncUserProfileToFirestore(
+async function performSyncUserProfile(
   firebaseUser: User,
   explicitDisplayName?: string
 ): Promise<void> {
@@ -143,4 +144,17 @@ export async function syncUserProfileToFirestore(
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   }
+}
+
+export function syncUserProfileToFirestore(
+  firebaseUser: User,
+  explicitDisplayName?: string
+): Promise<void> {
+  const uid = firebaseUser.uid.trim();
+  const prev = profileSyncQueues.get(uid) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => performSyncUserProfile(firebaseUser, explicitDisplayName));
+  profileSyncQueues.set(uid, next);
+  return next;
 }
