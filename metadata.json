@@ -1,0 +1,6 @@
+{
+  "name": "LensaArsip — Galeri Foto Publik & Folder PIN",
+  "description": "Galeri fotografi bersih dengan berbagi folder terkunci PIN, konverter RAW ke JPG berkualitas penuh dengan pelestarian metadata EXIF, dan penyimpanan Bot Telegram.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
