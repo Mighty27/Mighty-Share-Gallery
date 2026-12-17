@@ -20,6 +20,8 @@ import {
   type PhotoItem,
   type UserAccount,
 } from './types';
+import { onIdTokenChanged, signOut } from 'firebase/auth';
+import { auth, syncUserProfileToFirestore } from './firebase';
 import { ProtectedImage } from './components/ProtectedImage';
 import { LightboxModal } from './components/LightboxModal';
 import { PinGateModal } from './components/PinGateModal';
@@ -34,7 +36,8 @@ type NavTab = 'gallery' | 'folders' | 'manage' | 'converter';
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('gallery');
 
-  // Auth tokens held strictly in React state memory (never localStorage)
+  // Firebase Auth readiness & current ID token held in React state
+  const [authReady, setAuthReady] = useState(false);
   const [userToken, setUserToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [folderTokens, setFolderTokens] = useState<Record<string, string>>({});
@@ -194,7 +197,35 @@ export default function App() {
   );
 
   useEffect(() => {
-    fetchAuthStatus();
+    const unsubscribe = onIdTokenChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        try {
+          const token = await fbUser.getIdToken();
+          const email = (fbUser.email || '').toLowerCase();
+          const name =
+            fbUser.displayName?.trim() || (email ? email.split('@')[0] : '') || 'Pengguna';
+          setUserToken(token);
+          setCurrentUser({ id: fbUser.uid, email, name });
+          setAuthReady(true);
+          syncUserProfileToFirestore(fbUser).catch(() => {});
+          fetchAuthStatus(token);
+          fetchFolders(token);
+          fetchMyFolders(token);
+        } catch {
+          setUserToken(null);
+          setCurrentUser(null);
+          setAuthReady(true);
+        }
+      } else {
+        setUserToken(null);
+        setCurrentUser(null);
+        setMyFolders([]);
+        setAuthReady(true);
+        fetchAuthStatus(null);
+        fetchFolders(null);
+      }
+    });
+
     fetchPublicPhotos();
     fetchFolders().then(async (loadedFolders) => {
       const params = new URLSearchParams(window.location.search);
@@ -220,6 +251,8 @@ export default function App() {
         }
       }
     });
+
+    return () => unsubscribe();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const getEffectiveTokenForPhoto = useCallback(
@@ -334,7 +367,12 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore signOut failure and clear local state anyway
+    }
     setUserToken(null);
     setCurrentUser(null);
     setMyFolders([]);
@@ -865,6 +903,7 @@ export default function App() {
 
         {activeTab === 'manage' && (
           <MyFoldersManager
+            authReady={authReady}
             user={currentUser}
             userToken={userToken}
             myFolders={myFolders}

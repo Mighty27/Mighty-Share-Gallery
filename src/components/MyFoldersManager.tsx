@@ -15,6 +15,7 @@ import { formatBytes, type FolderItem, type UserAccount } from '../types';
 import { ProtectedImage } from './ProtectedImage';
 
 interface MyFoldersManagerProps {
+  authReady: boolean;
   user: UserAccount | null;
   userToken: string | null;
   myFolders: FolderItem[];
@@ -31,6 +32,7 @@ interface MyFoldersManagerProps {
 }
 
 export function MyFoldersManager({
+  authReady,
   user,
   userToken,
   myFolders,
@@ -48,6 +50,14 @@ export function MyFoldersManager({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  if (!authReady) {
+    return (
+      <section className="max-w-3xl mx-auto px-6 py-16">
+        <div className="h-56 rounded-2xl bg-zinc-200/70 animate-pulse" />
+      </section>
+    );
+  }
+
   if (!user || !userToken) {
     return (
       <section className="max-w-3xl mx-auto px-6 py-16">
@@ -60,7 +70,7 @@ export function MyFoldersManager({
               Manajemen Folder Berbagi Per Akun
             </h1>
             <p className="text-sm text-zinc-600 leading-relaxed">
-              Masuk atau daftar akun dengan email dan password untuk membuat folder pribadi Anda sendiri, mengatur kode PIN, menyalin tautan berbagi, dan mengunggah foto.
+              Masuk atau daftar akun Firebase menggunakan Google atau email dan password untuk membuat folder pribadi Anda sendiri, mengatur kode PIN, menyalin tautan berbagi, dan mengunggah foto.
             </p>
           </div>
           <div className="pt-2">

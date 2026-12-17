@@ -7,16 +7,15 @@ import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { db, type FolderRow, type PhotoRow } from './server/db.ts';
 import {
-  canAccessFolder,
-  createUserAccount,
+  canAccessFolderWithUser,
   extractBearerToken,
-  findUserByEmail,
+  getAuthenticatedUser,
   hashSecret,
-  isFolderOwner,
+  isFolderOwnerWithUser,
   requireUser,
   signToken,
+  verifyFolderToken,
   verifySecret,
-  verifyToken,
   type AuthenticatedRequest,
 } from './server/auth.ts';
 import { convertImageToFullQualityJpg, detectRawFormat } from './server/converter.ts';
@@ -92,10 +91,6 @@ function cleanDownloadFilename(originalFilename: string, title: string): string 
   return `${safe || 'photo'}.jpg`;
 }
 
-function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 160;
-}
-
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -103,93 +98,23 @@ app.get('/api/health', (_req, res) => {
 
 // Auth & system status
 app.get('/api/auth/status', async (req, res) => {
-  const token = extractBearerToken(req);
-  const payload = verifyToken(token);
+  const authUser = await getAuthenticatedUser(req);
+  const folderPayload = !authUser ? verifyFolderToken(extractBearerToken(req)) : null;
   const telegram = await getTelegramBotStatus();
 
   res.json({
-    role: payload?.role ?? null,
-    user:
-      payload?.role === 'user'
-        ? { id: payload.userId, email: payload.email, name: payload.name }
-        : null,
-    unlockedFolderId: payload?.role === 'folder' ? payload.folderId : null,
+    role: authUser ? 'user' : folderPayload ? 'folder' : null,
+    user: authUser
+      ? { id: authUser.userId, email: authUser.email, name: authUser.name }
+      : null,
+    unlockedFolderId: folderPayload ? folderPayload.folderId : null,
     telegram,
   });
 });
 
-// Register a new uploader account (email + name + password)
-app.post('/api/auth/register', (req, res) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-
-  if (!isValidEmail(email)) {
-    res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
-    return;
-  }
-  if (name.length > 0 && name.length < 2) {
-    res.status(400).json({ error: 'Nama minimal 2 karakter.' });
-    return;
-  }
-  if (password.length < 6 || password.length > 64) {
-    res.status(400).json({ error: 'Password minimal 6 karakter (maksimal 64).' });
-    return;
-  }
-
-  const existing = findUserByEmail(email);
-  if (existing) {
-    res.status(409).json({ error: 'Email ini sudah terdaftar. Silakan masuk.' });
-    return;
-  }
-
-  const user = createUserAccount(email, name, password);
-  const token = signToken({
-    role: 'user',
-    userId: user.id,
-    email: user.email,
-    name: user.name,
-    exp: Date.now() + 12 * 60 * 60 * 1000,
-  });
-
-  res.status(201).json({
-    token,
-    user: { id: user.id, email: user.email, name: user.name },
-  });
-});
-
-// Login with email + password
-app.post('/api/auth/login', (req, res) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-
-  if (!email || !password) {
-    res.status(400).json({ error: 'Masukkan email dan password Anda.' });
-    return;
-  }
-
-  const user = findUserByEmail(email);
-  if (!user || !verifySecret(password, user.password_hash, user.password_salt)) {
-    res.status(401).json({ error: 'Email atau password salah.' });
-    return;
-  }
-
-  const token = signToken({
-    role: 'user',
-    userId: user.id,
-    email: user.email,
-    name: user.name,
-    exp: Date.now() + 12 * 60 * 60 * 1000,
-  });
-
-  res.json({
-    token,
-    user: { id: user.id, email: user.email, name: user.name },
-  });
-});
-
 // List all discoverable folders (never exposes PIN hashes or private photo IDs)
-app.get('/api/folders', (req, res) => {
+app.get('/api/folders', async (req, res) => {
+  const authUser = await getAuthenticatedUser(req);
   const rows = db
     .prepare('SELECT * FROM folders ORDER BY is_public DESC, created_at DESC')
     .all() as unknown as FolderRow[];
@@ -200,8 +125,8 @@ app.get('/api/folders', (req, res) => {
   );
 
   const folders = rows.map((f) => {
-    const unlocked = canAccessFolder(req, f);
-    const isOwner = isFolderOwner(req, f);
+    const unlocked = canAccessFolderWithUser(req, f, authUser);
+    const isOwner = isFolderOwnerWithUser(authUser, f);
     const countRow = countStmt.get(f.id) as { total: number };
     const coverRow = unlocked ? (coverStmt.get(f.id) as { id: string } | undefined) : undefined;
     return {
@@ -264,7 +189,7 @@ app.get('/api/my/folders', requireUser, (req: AuthenticatedRequest, res) => {
 });
 
 // Lookup single folder by slug (for direct share links)
-app.get('/api/folders/by-slug/:slug', (req, res) => {
+app.get('/api/folders/by-slug/:slug', async (req, res) => {
   const slug = String(req.params.slug || '').trim();
   const folder = db
     .prepare('SELECT * FROM folders WHERE slug = ?')
@@ -275,8 +200,9 @@ app.get('/api/folders/by-slug/:slug', (req, res) => {
     return;
   }
 
-  const unlocked = canAccessFolder(req, folder);
-  const isOwner = isFolderOwner(req, folder);
+  const authUser = await getAuthenticatedUser(req);
+  const unlocked = canAccessFolderWithUser(req, folder, authUser);
+  const isOwner = isFolderOwnerWithUser(authUser, folder);
   const countRow = db
     .prepare('SELECT COUNT(*) as total FROM photos WHERE folder_id = ?')
     .get(folder.id) as { total: number };
@@ -514,7 +440,7 @@ app.get('/api/photos/public', (_req, res) => {
 });
 
 // Get photos inside a specific folder (strict isolation check)
-app.get('/api/folders/:id/photos', (req, res) => {
+app.get('/api/folders/:id/photos', async (req, res) => {
   const folderId = String(req.params.id || '');
   const folder = db
     .prepare('SELECT * FROM folders WHERE id = ?')
@@ -525,7 +451,8 @@ app.get('/api/folders/:id/photos', (req, res) => {
     return;
   }
 
-  if (!canAccessFolder(req, folder)) {
+  const authUser = await getAuthenticatedUser(req);
+  if (!canAccessFolderWithUser(req, folder, authUser)) {
     res.status(403).json({ error: 'Folder ini terkunci PIN. Masukkan PIN folder terlebih dahulu.' });
     return;
   }
@@ -542,7 +469,7 @@ app.get('/api/folders/:id/photos', (req, res) => {
       description: folder.description,
       isPublic: Boolean(folder.is_public),
       unlocked: true,
-      isOwner: isFolderOwner(req, folder),
+      isOwner: isFolderOwnerWithUser(authUser, folder),
     },
     photos: rows.map(sanitizePhotoDto),
   });
@@ -564,7 +491,8 @@ app.get('/api/photos/:id/view', async (req, res) => {
     .prepare('SELECT * FROM folders WHERE id = ?')
     .get(photo.folder_id) as unknown as FolderRow | undefined;
 
-  if (!folder || !canAccessFolder(req, folder)) {
+  const authUser = await getAuthenticatedUser(req);
+  if (!folder || !canAccessFolderWithUser(req, folder, authUser)) {
     res.status(403).json({ error: 'Akses ditolak. Foto berada dalam folder terkunci PIN.' });
     return;
   }
@@ -622,7 +550,8 @@ app.get('/api/photos/:id/download', async (req, res) => {
     .prepare('SELECT * FROM folders WHERE id = ?')
     .get(photo.folder_id) as unknown as FolderRow | undefined;
 
-  if (!folder || !canAccessFolder(req, folder)) {
+  const authUser = await getAuthenticatedUser(req);
+  if (!folder || !canAccessFolderWithUser(req, folder, authUser)) {
     res.status(403).json({ error: 'Akses ditolak. Masukkan PIN folder untuk mengunduh foto ini.' });
     return;
   }
