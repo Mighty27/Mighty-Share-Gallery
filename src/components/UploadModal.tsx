@@ -391,12 +391,12 @@ export function UploadModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 pt-4 pb-20 sm:p-6 sm:pb-20 bg-zinc-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Modal Unggah Foto"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white border border-zinc-200 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[calc(100dvh-6.25rem)] sm:max-h-[calc(100dvh-7rem)] flex flex-col bg-white border border-zinc-200 rounded-2xl shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-zinc-200">
           <div>
@@ -505,7 +505,7 @@ export function UploadModal({
             )}
           </div>
 
-          {/* Dropzone */}
+          {/* Dropzone (compact bar when photo list is ready) */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -514,7 +514,9 @@ export function UploadModal({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
             onClick={() => !isUploading && fileInputRef.current?.click()}
-            className={`border border-dashed rounded-xl p-7 text-center transition-colors ${
+            className={`border border-dashed rounded-xl transition-colors ${
+              files.length > 0 ? 'px-3.5 py-2.5' : 'p-7 text-center'
+            } ${
               isUploading
                 ? 'border-zinc-200 bg-zinc-50 cursor-default'
                 : isDragging
@@ -530,13 +532,33 @@ export function UploadModal({
               onChange={handleFileInput}
               className="hidden"
             />
-            <UploadCloud className="w-8 h-8 mx-auto text-zinc-500 mb-2.5" />
-            <p className="text-sm font-medium text-zinc-900">
-              Seret beberapa foto ke sini atau klik untuk memilih berkas
-            </p>
-            <p className="text-xs text-zinc-500 mt-1.5 leading-relaxed">
-              Mendukung JPG, PNG, WebP, HEIC, TIFF, AVIF, serta format kamera RAW (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2) hingga 100 foto sekaligus.
-            </p>
+            {files.length > 0 ? (
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <UploadCloud className="w-4 h-4 text-zinc-500 shrink-0" />
+                  <span className="text-xs font-medium text-zinc-700 truncate">
+                    {isUploading
+                      ? `Mengunggah ${files.length} foto...`
+                      : `Tambah foto lagi (${files.length}/100 siap)`}
+                  </span>
+                </div>
+                {!isUploading && (
+                  <span className="px-2.5 py-1 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-300 rounded-md shrink-0">
+                    + Pilih File
+                  </span>
+                )}
+              </div>
+            ) : (
+              <>
+                <UploadCloud className="w-8 h-8 mx-auto text-zinc-500 mb-2.5" />
+                <p className="text-sm font-medium text-zinc-900">
+                  Seret beberapa foto ke sini atau klik untuk memilih berkas
+                </p>
+                <p className="text-xs text-zinc-500 mt-1.5 leading-relaxed">
+                  Mendukung JPG, PNG, WebP, HEIC, TIFF, AVIF, serta format kamera RAW (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2) hingga 100 foto sekaligus.
+                </p>
+              </>
+            )}
           </div>
 
           {/* Real-Time Overall Progress Bar */}
@@ -672,17 +694,33 @@ export function UploadModal({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-4 px-6 py-4 border-t border-zinc-200 bg-zinc-50">
-          <span className="text-xs text-zinc-500">
+        {/* Footer (compact when photo list is ready) */}
+        <div
+          className={`flex items-center justify-between gap-3 border-t border-zinc-200 bg-zinc-50 ${
+            files.length > 0
+              ? 'px-4 sm:px-5 py-2.5'
+              : 'flex-col-reverse sm:flex-row px-5 sm:px-6 py-3.5 sm:py-4'
+          }`}
+        >
+          <span
+            className={`text-[11px] sm:text-xs text-zinc-500 truncate ${
+              files.length > 0 ? 'hidden sm:inline' : 'text-center sm:text-left'
+            }`}
+          >
             Kualitas 100% (4:4:4) · Metadata EXIF dipertahankan
           </span>
-          <div className="flex items-center gap-3 shrink-0">
+          <div
+            className={`flex items-center gap-2 shrink-0 ${
+              files.length > 0 ? 'w-full sm:w-auto justify-end' : 'w-full sm:w-auto'
+            }`}
+          >
             <button
               type="button"
               onClick={resetAndClose}
               disabled={isUploading}
-              className="px-4 py-2 text-xs font-medium text-zinc-700 bg-white border border-zinc-300 hover:bg-zinc-100 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className={`text-xs font-medium text-zinc-700 bg-white border border-zinc-300 hover:bg-zinc-100 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${
+                files.length > 0 ? 'px-3 py-1.5' : 'flex-1 sm:flex-initial px-4 py-2.5 sm:py-2'
+              }`}
             >
               {overallPercent === 100 && !isUploading ? 'Selesai' : 'Tutup'}
             </button>
@@ -690,12 +728,14 @@ export function UploadModal({
               type="button"
               onClick={startUpload}
               disabled={isUploading || files.length === 0}
-              className="px-5 py-2 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className={`text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${
+                files.length > 0 ? 'px-3.5 py-1.5' : 'flex-[1.5] sm:flex-initial px-5 py-2.5 sm:py-2'
+              }`}
             >
               {isUploading
                 ? 'Mengunggah...'
                 : files.length > 1
-                ? `Unggah ${files.length} Foto`
+                ? `Unggah (${files.length})`
                 : 'Unggah Foto'}
             </button>
           </div>

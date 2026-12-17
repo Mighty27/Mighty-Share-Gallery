@@ -43,7 +43,7 @@ export function PinGateModal({ folder, onClose, onUnlocked }: PinGateModalProps)
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 pb-20 sm:pb-16 overflow-y-auto bg-zinc-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label={`Buka folder ${folder.name}`}

@@ -100,12 +100,12 @@ export function FolderFormModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 pb-20 sm:pb-16 overflow-y-auto bg-zinc-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label={editingFolder ? 'Ubah Folder' : 'Buat Folder Baru'}
     >
-      <div className="w-full max-w-md bg-white border border-zinc-200 rounded-2xl shadow-xl overflow-hidden">
+      <div className="w-full max-w-md max-h-[calc(100dvh-6.25rem)] overflow-y-auto bg-white border border-zinc-200 rounded-2xl shadow-xl">
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-zinc-100">
           <div className="flex items-center gap-2.5">
             <FolderPlus className="w-5 h-5 text-zinc-800" />
