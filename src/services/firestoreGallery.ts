@@ -381,7 +381,7 @@ export async function updateFolderRecord(params: {
     const oldColPath = `folders/${folder.id}/galleries/${oldKey}/photos`;
     let existingPhotosSnap;
     try {
-      existingPhotosSnap = await getDocs(query(collection(db, oldColPath), limit(100)));
+      existingPhotosSnap = await getDocs(query(collection(db, oldColPath), limit(500)));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, oldColPath);
     }
@@ -442,7 +442,7 @@ export async function deleteFolderRecord(folderId: string): Promise<void> {
   const photosCol = `folders/${folderId}/galleries/${galleryKey}/photos`;
 
   try {
-    const snap = await getDocs(query(collection(db, photosCol), limit(100)));
+    const snap = await getDocs(query(collection(db, photosCol), limit(500)));
     for (const d of snap.docs) {
       await deleteDoc(doc(db, photosCol, d.id));
     }
@@ -491,7 +491,7 @@ export async function listFolderPhotos(
 ): Promise<PhotoItem[]> {
   const path = `folders/${folderId}/galleries/${galleryKey}/photos`;
   try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
     const snap = await getDocs(q);
     return snap.docs.map((d) => mapPhotoDoc(d.data()));
   } catch (err) {
@@ -515,7 +515,7 @@ export async function listPublicPhotos(): Promise<PhotoItem[]> {
     const photosPath = `folders/${folderDoc.id}/galleries/public/photos`;
     try {
       const pSnap = await getDocs(
-        query(collection(db, photosPath), orderBy('createdAt', 'desc'), limit(30))
+        query(collection(db, photosPath), orderBy('createdAt', 'desc'), limit(100))
       );
       for (const p of pSnap.docs) {
         collected.push(mapPhotoDoc(p.data()));

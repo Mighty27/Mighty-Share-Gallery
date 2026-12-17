@@ -36,7 +36,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 150 * 1024 * 1024, // 150 MB per RAW file
-    files: 30,
+    files: 100,
   },
 });
 
@@ -641,7 +641,7 @@ app.get('/api/upload/progress/:jobId', requireUser, (req, res) => {
 });
 
 // Multi-file upload + auto RAW->JPG 100% converter + EXIF preservation + Telegram Bot storage
-app.post('/api/upload', requireUser, upload.array('photos', 30), async (req: AuthenticatedRequest, res) => {
+app.post('/api/upload', requireUser, upload.array('photos', 100), async (req: AuthenticatedRequest, res) => {
   const files = (req.files as Express.Multer.File[]) || [];
   const folderId = typeof req.body?.folderId === 'string' ? req.body.folderId.trim() : '';
   const jobId =
@@ -938,7 +938,7 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
       return;
     }
     if (multerErr.code === 'LIMIT_FILE_COUNT') {
-      res.status(400).json({ error: 'Maksimal 30 foto dalam satu kali unggahan.' });
+      res.status(400).json({ error: 'Maksimal 100 foto dalam satu kali unggahan.' });
       return;
     }
   }

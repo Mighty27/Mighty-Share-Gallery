@@ -89,27 +89,29 @@ export function UploadModal({
     const arr = Array.from(incoming);
     if (arr.length === 0) return;
 
-    setErrorMsg(null);
+    const exceeded = files.length + arr.length > 100;
+    const combined = [...files, ...arr].slice(0, 100);
+
+    setErrorMsg(
+      exceeded ? 'Maksimal 100 foto per unggahan. Sebagian berkas di luar batas dilewati.' : null
+    );
     setBatchStatus(null);
-    setFiles((prev) => {
-      const combined = [...prev, ...arr].slice(0, 30);
-      setFileProgresses(
-        combined.map((f, idx) => {
-          const ext = f.name.split('.').pop()?.toLowerCase() || '';
-          return {
-            localId: `${f.name}-${idx}-${f.size}`,
-            filename: f.name,
-            size: f.size,
-            format: (ext || 'IMG').toUpperCase(),
-            isRaw: RAW_EXT_SET.has(ext),
-            stage: 'queued',
-            percent: 0,
-            message: 'Siap diunggah',
-          };
-        })
-      );
-      return combined;
-    });
+    setFiles(combined);
+    setFileProgresses(
+      combined.map((f, idx) => {
+        const ext = f.name.split('.').pop()?.toLowerCase() || '';
+        return {
+          localId: `${f.name}-${idx}-${f.size}`,
+          filename: f.name,
+          size: f.size,
+          format: (ext || 'IMG').toUpperCase(),
+          isRaw: RAW_EXT_SET.has(ext),
+          stage: 'queued',
+          percent: 0,
+          message: 'Siap diunggah',
+        };
+      })
+    );
   };
 
   const handleFileInput = (e: ChangeEvent<HTMLInputElement>) => {
@@ -533,7 +535,7 @@ export function UploadModal({
               Seret beberapa foto ke sini atau klik untuk memilih berkas
             </p>
             <p className="text-xs text-zinc-500 mt-1.5 leading-relaxed">
-              Mendukung JPG, PNG, WebP, HEIC, TIFF, AVIF, serta format kamera RAW (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2) hingga 30 foto sekaligus.
+              Mendukung JPG, PNG, WebP, HEIC, TIFF, AVIF, serta format kamera RAW (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2) hingga 100 foto sekaligus.
             </p>
           </div>
 
