@@ -251,6 +251,9 @@ export function UploadModal({
         const freshToken = (await auth.currentUser?.getIdToken()) || adminToken;
         const fd = new FormData();
         fd.append('photo', converted.blob, cleanJpgName);
+        if (converted.thumbBlob) {
+          fd.append('thumb', converted.thumbBlob, 'thumb.jpg');
+        }
         fd.append('filename', cleanJpgName);
         fd.append('caption', caption);
 
@@ -258,6 +261,7 @@ export function UploadModal({
         const tgResult = await new Promise<{
           storageProvider: string;
           telegramFileId: string;
+          thumbTelegramFileId?: string;
           fileSize: number;
         }>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
@@ -287,6 +291,7 @@ export function UploadModal({
               const parsed = JSON.parse(xhr.responseText || '{}') as {
                 storageProvider?: string;
                 telegramFileId?: string;
+                thumbTelegramFileId?: string;
                 fileSize?: number;
                 error?: string;
                 errorMessage?: string;
@@ -296,6 +301,7 @@ export function UploadModal({
                 resolve({
                   storageProvider: parsed.storageProvider || 'telegram',
                   telegramFileId: parsed.telegramFileId,
+                  thumbTelegramFileId: parsed.thumbTelegramFileId || undefined,
                   fileSize: parsed.fileSize || converted.blob.size,
                 });
               } else {
@@ -332,6 +338,7 @@ export function UploadModal({
           width: converted.width,
           height: converted.height,
           telegramFileId: tgResult.telegramFileId,
+          thumbTelegramFileId: tgResult.thumbTelegramFileId,
           metadataPreserved: converted.metadataPreserved,
           exif: converted.exif,
         });

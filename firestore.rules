@@ -138,7 +138,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'folderId', 'ownerId', 'title', 'originalFilename', 'originalFormat',
           'wasRaw', 'fileSize', 'width', 'height', 'storageProvider', 'telegramFileId',
-          'metadataPreserved', 'exif', 'createdAt'
+          'thumbTelegramFileId', 'metadataPreserved', 'exif', 'createdAt'
         ])
         && data.id is string
         && data.id == photoId
@@ -168,6 +168,7 @@ service cloud.firestore {
         && data.storageProvider in ['telegram', 'showcase']
         && data.telegramFileId is string
         && data.telegramFileId.size() <= 300
+        && (!('thumbTelegramFileId' in data) || (data.thumbTelegramFileId is string && data.thumbTelegramFileId.size() <= 300))
         && data.metadataPreserved is bool
         && data.exif is map
         && data.exif.keys().hasOnly([

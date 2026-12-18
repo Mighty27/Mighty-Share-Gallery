@@ -21,7 +21,9 @@ import {
 import { convertImageToFullQualityJpg, detectRawFormat } from './server/converter.ts';
 import {
   fetchFromTelegram,
+  fetchTelegramThumbnail,
   getTelegramBotStatus,
+  resizeToThumbnailBuffer,
   resolveSafeStoragePath,
   storeConvertedPhoto,
 } from './server/telegram.ts';
@@ -45,6 +47,14 @@ const singleConvertUpload = multer({
   limits: {
     fileSize: 150 * 1024 * 1024,
     files: 1,
+  },
+});
+
+const telegramDirectUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 150 * 1024 * 1024,
+    files: 2,
   },
 });
 
@@ -855,36 +865,53 @@ app.post('/api/convert', singleConvertUpload.single('file'), async (req, res) =>
 });
 
 // Telegram direct upload endpoint (shared contract with Netlify Function)
-app.post('/api/telegram/upload', requireUser, singleConvertUpload.single('photo'), async (req, res) => {
-  const file = req.file;
-  if (!file) {
-    res.status(400).json({ error: 'Berkas foto tidak ditemukan.' });
-    return;
-  }
+app.post(
+  '/api/telegram/upload',
+  requireUser,
+  telegramDirectUpload.fields([
+    { name: 'photo', maxCount: 1 },
+    { name: 'thumb', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    const fileMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+    const file = fileMap?.photo?.[0];
+    const thumbFile = fileMap?.thumb?.[0];
+    if (!file) {
+      res.status(400).json({ error: 'Berkas foto tidak ditemukan.' });
+      return;
+    }
 
-  const rawFilename =
-    typeof req.body?.filename === 'string' && req.body.filename.trim()
-      ? req.body.filename.trim()
-      : file.originalname || 'photo.jpg';
-  const outName = cleanDownloadFilename(rawFilename, 'photo');
-  const caption =
-    typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 1000) : outName;
+    const rawFilename =
+      typeof req.body?.filename === 'string' && req.body.filename.trim()
+        ? req.body.filename.trim()
+        : file.originalname || 'photo.jpg';
+    const outName = cleanDownloadFilename(rawFilename, 'photo');
+    const caption =
+      typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 1000) : outName;
 
-  try {
-    const stored = await storeConvertedPhoto(file.buffer, file.buffer, outName, caption);
-    const localTokenId =
-      stored.localPath ? `local_${path.basename(stored.localPath, '.jpg')}` : null;
-    res.status(201).json({
-      storageProvider: stored.storageProvider,
-      telegramFileId: stored.telegramFileId || localTokenId || '',
-      fileSize: stored.finalSize,
-    });
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Gagal mengirim berkas ke Bot Telegram.',
-    });
+    try {
+      const stored = await storeConvertedPhoto(
+        file.buffer,
+        file.buffer,
+        outName,
+        caption,
+        thumbFile?.buffer
+      );
+      const localTokenId =
+        stored.localPath ? `local_${path.basename(stored.localPath, '.jpg')}` : null;
+      res.status(201).json({
+        storageProvider: stored.storageProvider,
+        telegramFileId: stored.telegramFileId || localTokenId || '',
+        thumbTelegramFileId: stored.thumbTelegramFileId || '',
+        fileSize: stored.finalSize,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal mengirim berkas ke Bot Telegram.',
+      });
+    }
   }
-});
+);
 
 // Telegram file proxy endpoint (shared contract with Netlify Function)
 app.get('/api/telegram/file/:fileId', async (req, res) => {
@@ -895,6 +922,7 @@ app.get('/api/telegram/file/:fileId', async (req, res) => {
   }
 
   const download = req.query.download === '1';
+  const isThumb = req.query.thumb === '1';
   const rawName = typeof req.query.name === 'string' ? req.query.name : 'photo.jpg';
   const downloadName = cleanDownloadFilename(rawName, 'photo');
 
@@ -903,6 +931,15 @@ app.get('/api/telegram/file/:fileId', async (req, res) => {
     const absLocal = resolveSafeStoragePath(path.join('storage', 'photos', `${safeId}.jpg`));
     if (absLocal && fs.existsSync(absLocal)) {
       res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader(
+        'Cache-Control',
+        download ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+      );
+      if (isThumb && !download) {
+        const thumbBuf = await resizeToThumbnailBuffer(fs.readFileSync(absLocal), 360);
+        res.send(thumbBuf);
+        return;
+      }
       if (download) {
         res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
       }
@@ -914,9 +951,15 @@ app.get('/api/telegram/file/:fileId', async (req, res) => {
   }
 
   try {
-    const buf = await fetchFromTelegram(fileId);
+    const buf =
+      isThumb && !download
+        ? await fetchTelegramThumbnail(fileId)
+        : await fetchFromTelegram(fileId);
     res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Cache-Control',
+      download ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+    );
     if (download) {
       res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
       res.setHeader('Content-Length', String(buf.length));

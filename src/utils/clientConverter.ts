@@ -30,6 +30,7 @@ export const RAW_EXT_SET = new Set([
 
 export interface ClientConvertedImage {
   blob: Blob;
+  thumbBlob?: Blob;
   width: number;
   height: number;
   originalFormat: string;
@@ -282,6 +283,39 @@ async function encodeCanvasAsJpeg(
   throw new Error('Gagal mengonversi gambar ke JPG.');
 }
 
+async function createThumbnailBlob(
+  bitmap: ImageBitmap,
+  maxDim = 320,
+  maxBytes = 185 * 1024
+): Promise<Blob | undefined> {
+  try {
+    const longest = Math.max(bitmap.width, bitmap.height, 1);
+    const scale = Math.min(1, maxDim / longest);
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, 0, 0, w, h);
+
+    for (const quality of [0.72, 0.6, 0.48]) {
+      const thumb = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+      );
+      if (thumb && (thumb.size <= maxBytes || quality === 0.48)) {
+        return thumb;
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function isRunningOnNetlifyHost(): boolean {
   if (typeof window === 'undefined') return false;
   return window.location.hostname.endsWith('.netlify.app');
@@ -316,8 +350,17 @@ export async function convertFileToFullQualityJpg(
           }
         }
         if (!onNetlify || blob.size <= effectiveMaxBytes) {
+          let thumbBlob: Blob | undefined;
+          try {
+            const bmp = await createImageBitmap(blob);
+            thumbBlob = await createThumbnailBlob(bmp);
+            bmp.close();
+          } catch {
+            thumbBlob = undefined;
+          }
           return {
             blob,
+            thumbBlob,
             width: meta.width || 0,
             height: meta.height || 0,
             originalFormat: meta.originalFormat || originalFormat,
@@ -359,9 +402,11 @@ export async function convertFileToFullQualityJpg(
       const probeBitmap = await decodeImageBitmapFromBytes(rawBytes, 'image/jpeg');
       const width = probeBitmap.width;
       const height = probeBitmap.height;
+      const thumbBlob = await createThumbnailBlob(probeBitmap);
       probeBitmap.close();
       return {
         blob: new Blob([rawBytes], { type: 'image/jpeg' }),
+        thumbBlob,
         width,
         height,
         originalFormat,
@@ -389,12 +434,14 @@ export async function convertFileToFullQualityJpg(
 
   try {
     const encoded = await encodeCanvasAsJpeg(bitmap, effectiveMaxBytes, onNetlify);
+    const thumbBlob = await createThumbnailBlob(bitmap);
     const withExif = injectExifBrowser(encoded.bytes, rawTags, encoded.width, encoded.height);
     const finalBytes =
       withExif.bytes.length <= effectiveMaxBytes ? withExif.bytes : encoded.bytes;
     const finalBlob = new Blob([new Uint8Array(finalBytes)], { type: 'image/jpeg' });
     return {
       blob: finalBlob,
+      thumbBlob,
       width: encoded.width,
       height: encoded.height,
       originalFormat,

@@ -785,7 +785,9 @@ export default function App() {
                       <ProtectedImage
                         photoId={photo.id}
                         telegramFileId={photo.telegramFileId}
+                        thumbTelegramFileId={photo.thumbTelegramFileId}
                         assetUrl={photo.assetUrl}
+                        thumbMode
                         alt={photo.title}
                         className="w-full h-auto object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                       />
@@ -1074,38 +1076,40 @@ export default function App() {
                     <p className="text-sm text-zinc-600">Folder ini belum memiliki foto.</p>
                   </div>
                 ) : folderViewMode === 'full' ? (
-                  <div className="columns-1 sm:columns-2 lg:columns-3 gap-6 space-y-6">
-                    {folderPhotos.map((photo) => {
-                      const authInfo = getEffectiveTokenForPhoto(photo);
-                      const isSelected = selectedPhotoIds.has(photo.id);
-                      return (
-                        <article
-                          key={photo.id}
-                          className={`break-inside-avoid bg-white border rounded-2xl overflow-hidden group transition-all select-none ${
-                            selectionMode && isSelected
-                              ? 'border-zinc-950 ring-2 ring-zinc-950'
-                              : 'border-zinc-200'
-                          }`}
-                        >
-                          <div
-                            onPointerDown={(e) => startLongPress(photo.id, e)}
-                            onPointerMove={moveLongPress}
-                            onPointerUp={cancelLongPress}
-                            onPointerCancel={cancelLongPress}
-                            onPointerLeave={cancelLongPress}
-                            onContextMenu={(e) => e.preventDefault()}
-                            onClick={() => handleFolderPhotoClick(photo)}
-                            className="bg-zinc-100 overflow-hidden cursor-pointer relative"
-                          >
-                            <ProtectedImage
-                              photoId={photo.id}
-                              telegramFileId={photo.telegramFileId}
-                              assetUrl={photo.assetUrl}
-                              alt={photo.title}
-                              token={authInfo.token}
-                              requiresAuth={false}
-                              className="w-full h-auto object-cover transition-transform duration-300 group-hover:scale-[1.02] pointer-events-none"
-                            />
+                      <div className="columns-1 sm:columns-2 lg:columns-3 gap-6 space-y-6">
+                        {folderPhotos.map((photo) => {
+                          const authInfo = getEffectiveTokenForPhoto(photo);
+                          const isSelected = selectedPhotoIds.has(photo.id);
+                          return (
+                            <article
+                              key={photo.id}
+                              className={`break-inside-avoid bg-white border rounded-2xl overflow-hidden group transition-all select-none ${
+                                selectionMode && isSelected
+                                  ? 'border-zinc-950 ring-2 ring-zinc-950'
+                                  : 'border-zinc-200'
+                              }`}
+                            >
+                              <div
+                                onPointerDown={(e) => startLongPress(photo.id, e)}
+                                onPointerMove={moveLongPress}
+                                onPointerUp={cancelLongPress}
+                                onPointerCancel={cancelLongPress}
+                                onPointerLeave={cancelLongPress}
+                                onContextMenu={(e) => e.preventDefault()}
+                                onClick={() => handleFolderPhotoClick(photo)}
+                                className="bg-zinc-100 overflow-hidden cursor-pointer relative"
+                              >
+                                <ProtectedImage
+                                  photoId={photo.id}
+                                  telegramFileId={photo.telegramFileId}
+                                  thumbTelegramFileId={photo.thumbTelegramFileId}
+                                  assetUrl={photo.assetUrl}
+                                  thumbMode
+                                  alt={photo.title}
+                                  token={authInfo.token}
+                                  requiresAuth={false}
+                                  className="w-full h-auto object-cover transition-transform duration-300 group-hover:scale-[1.02] pointer-events-none"
+                                />
                             {selectionMode ? (
                               <div className="absolute top-2.5 right-2.5">
                                 <span
@@ -1191,7 +1195,9 @@ export default function App() {
                           <ProtectedImage
                             photoId={photo.id}
                             telegramFileId={photo.telegramFileId}
+                            thumbTelegramFileId={photo.thumbTelegramFileId}
                             assetUrl={photo.assetUrl}
+                            thumbMode
                             alt={photo.title}
                             token={authInfo.token}
                             requiresAuth={false}
@@ -1278,7 +1284,9 @@ export default function App() {
                               <ProtectedImage
                                 photoId={photo.id}
                                 telegramFileId={photo.telegramFileId}
+                                thumbTelegramFileId={photo.thumbTelegramFileId}
                                 assetUrl={photo.assetUrl}
+                                thumbMode
                                 alt={photo.title}
                                 token={authInfo.token}
                                 requiresAuth={false}
@@ -1365,6 +1373,7 @@ export default function App() {
                             <ProtectedImage
                               photoId={folder.coverPhotoId || folder.id}
                               telegramFileId={folder.coverTelegramFileId || folder.coverPhotoId}
+                              thumbMode
                               alt={folder.name}
                               token={previewToken}
                               requiresAuth={false}

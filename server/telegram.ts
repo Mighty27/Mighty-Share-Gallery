@@ -35,6 +35,7 @@ export function resolveSafeStoragePath(relativePath: string): string | null {
 export interface StoredMediaResult {
   storageProvider: 'telegram' | 'local';
   telegramFileId: string | null;
+  thumbTelegramFileId?: string | null;
   localPath: string | null;
   previewPath: string;
   finalSize: number;
@@ -61,11 +62,20 @@ async function ensureTelegramDownloadableSize(jpgBuffer: Buffer): Promise<Buffer
     .toBuffer();
 }
 
+export async function resizeToThumbnailBuffer(inputBuf: Buffer, maxDim = 320): Promise<Buffer> {
+  return sharp(inputBuf)
+    .rotate()
+    .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 72, mozjpeg: true })
+    .toBuffer();
+}
+
 export async function storeConvertedPhoto(
   jpgBuffer: Buffer,
   previewBuffer: Buffer,
   outputFilename: string,
-  caption: string
+  caption: string,
+  thumbBuffer?: Buffer
 ): Promise<StoredMediaResult> {
   const safeId = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   const previewRel = path.join('storage', 'previews', `${safeId}.jpg`);
@@ -80,30 +90,69 @@ export async function storeConvertedPhoto(
     const chatId = process.env.TELEGRAM_CHAT_ID!.trim();
     const uploadBuf = await ensureTelegramDownloadableSize(jpgBuffer);
 
-    const form = new FormData();
-    form.append('chat_id', chatId);
-    form.append('caption', caption.slice(0, 1000));
-    form.append('disable_notification', 'true');
-    form.append(
-      'document',
-      new Blob([new Uint8Array(uploadBuf)], { type: 'image/jpeg' }),
-      outputFilename
-    );
+    let effectiveThumb: Buffer | null =
+      thumbBuffer && thumbBuffer.length > 0 && thumbBuffer.length <= 195 * 1024
+        ? thumbBuffer
+        : null;
 
-    const tgResp = await fetch(`https://api.telegram.org/bot${botToken}/sendDocument`, {
-      method: 'POST',
-      body: form,
-    });
-    const tgRawText = await tgResp.text();
-    let tgJson: {
+    if (!effectiveThumb) {
+      try {
+        const generated = await resizeToThumbnailBuffer(previewBuffer, 320);
+        if (generated.length > 0 && generated.length <= 195 * 1024) {
+          effectiveThumb = generated;
+        }
+      } catch {
+        effectiveThumb = null;
+      }
+    }
+
+    type TgSendDocJson = {
       ok?: boolean;
       description?: string;
-      result?: { document?: { file_id?: string } };
-    } = {};
-    try {
-      tgJson = JSON.parse(tgRawText);
-    } catch {
-      tgJson = {};
+      result?: {
+        document?: {
+          file_id?: string;
+          thumbnail?: { file_id?: string };
+          thumb?: { file_id?: string };
+        };
+      };
+    };
+
+    const sendToTelegram = async (includeThumb: boolean): Promise<{ resp: Response; json: TgSendDocJson }> => {
+      const form = new FormData();
+      form.append('chat_id', chatId);
+      form.append('caption', caption.slice(0, 1000));
+      form.append('disable_notification', 'true');
+      form.append(
+        'document',
+        new Blob([new Uint8Array(uploadBuf)], { type: 'image/jpeg' }),
+        outputFilename
+      );
+      if (includeThumb && effectiveThumb) {
+        form.append(
+          'thumbnail',
+          new Blob([new Uint8Array(effectiveThumb)], { type: 'image/jpeg' }),
+          'thumb.jpg'
+        );
+      }
+
+      const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendDocument`, {
+        method: 'POST',
+        body: form,
+      });
+      const rawText = await resp.text();
+      let json: TgSendDocJson = {};
+      try {
+        json = JSON.parse(rawText) as TgSendDocJson;
+      } catch {
+        json = {};
+      }
+      return { resp, json };
+    };
+
+    let { resp: tgResp, json: tgJson } = await sendToTelegram(Boolean(effectiveThumb));
+    if (effectiveThumb && (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id)) {
+      ({ resp: tgResp, json: tgJson } = await sendToTelegram(false));
     }
 
     if (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id) {
@@ -114,9 +163,15 @@ export async function storeConvertedPhoto(
       );
     }
 
+    const thumbTelegramFileId =
+      tgJson.result.document.thumbnail?.file_id ||
+      tgJson.result.document.thumb?.file_id ||
+      null;
+
     return {
       storageProvider: 'telegram',
       telegramFileId: tgJson.result.document.file_id,
+      thumbTelegramFileId,
       localPath: null,
       previewPath: previewRel,
       finalSize: uploadBuf.length,
@@ -182,6 +237,27 @@ export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
     }
   }
   return buf;
+}
+
+export async function fetchTelegramThumbnail(fileId: string): Promise<Buffer> {
+  const cacheKey = crypto.createHash('sha256').update(fileId).digest('hex').slice(0, 24);
+  const thumbRel = path.join('storage', 'cache', `thumb_${cacheKey}.jpg`);
+  const thumbAbs = resolveSafeStoragePath(thumbRel);
+  if (thumbAbs && fs.existsSync(thumbAbs)) {
+    return fs.readFileSync(thumbAbs);
+  }
+
+  const fullBuf = await fetchFromTelegram(fileId);
+  const thumbBuf = await resizeToThumbnailBuffer(fullBuf, 360);
+
+  if (thumbAbs) {
+    try {
+      fs.writeFileSync(thumbAbs, thumbBuf);
+    } catch {
+      // Cache write failure is non-fatal
+    }
+  }
+  return thumbBuf;
 }
 
 export async function getTelegramBotStatus(): Promise<{

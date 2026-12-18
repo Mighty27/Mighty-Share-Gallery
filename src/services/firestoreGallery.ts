@@ -189,6 +189,8 @@ function mapFolderDoc(data: Record<string, unknown>, currentUserId?: string | nu
 
 function mapPhotoDoc(data: Record<string, unknown>): PhotoItem {
   const telegramFileId = typeof data.telegramFileId === 'string' ? data.telegramFileId : '';
+  const thumbTelegramFileId =
+    typeof data.thumbTelegramFileId === 'string' ? data.thumbTelegramFileId : '';
   return {
     id: String(data.id || ''),
     folderId: String(data.folderId || ''),
@@ -202,6 +204,7 @@ function mapPhotoDoc(data: Record<string, unknown>): PhotoItem {
     height: typeof data.height === 'number' ? data.height : null,
     storageProvider: String(data.storageProvider || 'telegram'),
     telegramFileId: telegramFileId || undefined,
+    thumbTelegramFileId: thumbTelegramFileId || undefined,
     metadataPreserved: Boolean(data.metadataPreserved),
     exif: (data.exif && typeof data.exif === 'object' ? data.exif : {}) as ExifSummary,
     createdAt: timestampToIso(data.createdAt),
@@ -566,12 +569,14 @@ export async function addPhotoToFolder(params: {
   width: number;
   height: number;
   telegramFileId: string;
+  thumbTelegramFileId?: string;
   metadataPreserved: boolean;
   exif: ExifSummary;
 }): Promise<PhotoItem> {
   const photoId = `pho_${randomHex(12)}`;
   const photoPath = `folders/${params.folder.id}/galleries/${params.galleryKey}/photos/${photoId}`;
   const cleanExif = sanitizeExifForFirestore(params.exif);
+  const cleanThumbId = params.thumbTelegramFileId?.trim().slice(0, 300) || '';
 
   try {
     await setDoc(doc(db, photoPath), {
@@ -587,6 +592,7 @@ export async function addPhotoToFolder(params: {
       height: Math.max(0, Math.round(params.height)),
       storageProvider: 'telegram',
       telegramFileId: params.telegramFileId.slice(0, 300),
+      ...(cleanThumbId ? { thumbTelegramFileId: cleanThumbId } : {}),
       metadataPreserved: params.metadataPreserved,
       exif: cleanExif,
       createdAt: serverTimestamp(),
@@ -602,7 +608,7 @@ export async function addPhotoToFolder(params: {
       totalBytes: increment(Math.max(0, Math.round(params.fileSize))),
       rawCount: increment(params.wasRaw ? 1 : 0),
       coverTelegramFileId: params.folder.isPublic
-        ? params.telegramFileId.slice(0, 300)
+        ? (cleanThumbId || params.telegramFileId).slice(0, 300)
         : '',
       updatedAt: serverTimestamp(),
     });
@@ -623,6 +629,7 @@ export async function addPhotoToFolder(params: {
     height: params.height,
     storageProvider: 'telegram',
     telegramFileId: params.telegramFileId,
+    ...(cleanThumbId ? { thumbTelegramFileId: cleanThumbId } : {}),
     metadataPreserved: params.metadataPreserved,
     exif: cleanExif as ExifSummary,
     createdAt: new Date().toISOString(),

@@ -215,27 +215,53 @@ export default async function handler(req: Request): Promise<Response> {
       const photoBytes = new Uint8Array(await fileEntry.arrayBuffer());
       const freshBlob = new Blob([photoBytes], { type: 'image/jpeg' });
 
-      const tgForm = new FormData();
-      tgForm.append('chat_id', env.chatId);
-      tgForm.append('caption', caption);
-      tgForm.append('disable_notification', 'true');
-      tgForm.append('document', freshBlob, outputName);
+      const thumbEntry = formData.get('thumb');
+      let freshThumbBlob: Blob | null = null;
+      if (thumbEntry instanceof Blob && thumbEntry.size > 0 && thumbEntry.size <= 195 * 1024) {
+        const thumbBytes = new Uint8Array(await thumbEntry.arrayBuffer());
+        freshThumbBlob = new Blob([thumbBytes], { type: 'image/jpeg' });
+      }
 
-      const tgResp = await fetch(`https://api.telegram.org/bot${env.botToken}/sendDocument`, {
-        method: 'POST',
-        body: tgForm,
-      });
-
-      const tgRawText = await tgResp.text();
-      let tgJson: {
+      type TgSendDocJson = {
         ok?: boolean;
         description?: string;
-        result?: { document?: { file_id?: string } };
-      } = {};
-      try {
-        tgJson = JSON.parse(tgRawText);
-      } catch {
-        tgJson = {};
+        result?: {
+          document?: {
+            file_id?: string;
+            thumbnail?: { file_id?: string };
+            thumb?: { file_id?: string };
+          };
+        };
+      };
+
+      const sendToTelegram = async (includeThumb: boolean): Promise<{ resp: Response; json: TgSendDocJson }> => {
+        const tgForm = new FormData();
+        tgForm.append('chat_id', env.chatId);
+        tgForm.append('caption', caption);
+        tgForm.append('disable_notification', 'true');
+        tgForm.append('document', freshBlob, outputName);
+        if (includeThumb && freshThumbBlob) {
+          tgForm.append('thumbnail', freshThumbBlob, 'thumb.jpg');
+        }
+
+        const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/sendDocument`, {
+          method: 'POST',
+          body: tgForm,
+        });
+
+        const rawText = await resp.text();
+        let json: TgSendDocJson = {};
+        try {
+          json = JSON.parse(rawText) as TgSendDocJson;
+        } catch {
+          json = {};
+        }
+        return { resp, json };
+      };
+
+      let { resp: tgResp, json: tgJson } = await sendToTelegram(Boolean(freshThumbBlob));
+      if (freshThumbBlob && (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id)) {
+        ({ resp: tgResp, json: tgJson } = await sendToTelegram(false));
       }
 
       if (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id) {
@@ -249,10 +275,16 @@ export default async function handler(req: Request): Promise<Response> {
         );
       }
 
+      const thumbTelegramFileId =
+        tgJson.result.document.thumbnail?.file_id ||
+        tgJson.result.document.thumb?.file_id ||
+        '';
+
       return jsonResponse(
         {
           storageProvider: 'telegram',
           telegramFileId: tgJson.result.document.file_id,
+          thumbTelegramFileId,
           fileSize: photoBytes.byteLength,
         },
         201
@@ -321,11 +353,14 @@ export default async function handler(req: Request): Promise<Response> {
         );
       }
 
+      const download = url.searchParams.get('download') === '1';
       const headers = new Headers();
       headers.set('Content-Type', 'image/jpeg');
-      headers.set('Cache-Control', 'private, max-age=3600');
+      headers.set(
+        'Cache-Control',
+        download ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+      );
 
-      const download = url.searchParams.get('download') === '1';
       if (download) {
         const name = cleanFilename(url.searchParams.get('name'));
         headers.set('Content-Disposition', `attachment; filename="${name}"`);

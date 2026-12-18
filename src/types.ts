@@ -33,6 +33,7 @@ export interface PhotoItem {
   height: number | null;
   storageProvider: 'telegram' | 'local' | 'showcase' | string;
   telegramFileId?: string;
+  thumbTelegramFileId?: string;
   assetUrl?: string;
   metadataPreserved: boolean;
   exif: ExifSummary;

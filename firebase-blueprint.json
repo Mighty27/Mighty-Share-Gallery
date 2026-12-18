@@ -231,6 +231,11 @@
           "minLength": 0,
           "maxLength": 300
         },
+        "thumbTelegramFileId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
         "metadataPreserved": {
           "type": "boolean"
         },
