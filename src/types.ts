@@ -81,6 +81,108 @@ export interface UploadFileProgress {
   message: string;
 }
 
+// --- PRD v1.1 Workspace & Dashboard Contracts ---
+
+export type FolderStatus = 'public' | 'protected' | 'private';
+
+export type DashboardModule =
+  | 'dashboard'
+  | 'folders'
+  | 'media'
+  | 'analytics'
+  | 'trash'
+  | 'settings';
+
+export type AnalyticsRange = '7d' | '30d' | '12m';
+
+export interface AuthSession {
+  isAuthenticated: boolean;
+  mode: 'demo' | 'firebase';
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    role: 'admin' | 'creator';
+  } | null;
+  token?: string;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  status: FolderStatus;
+  passwordHash?: string;
+  visits: number;
+  downloads: number;
+  expiresAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null; // null = aktif, ISO timestamp = berada di Sampah
+  // Optional fields bridged from Firestore/Telegram records
+  ownerId?: string;
+  ownerName?: string | null;
+  coverTelegramFileId?: string;
+  coverUrl?: string;
+  firestorePhotoCount?: number;
+  firestoreBytes?: number;
+}
+
+export interface MediaItem {
+  id: string;
+  folderId: string;
+  title: string;
+  url: string;
+  thumbnailUrl?: string;
+  mimeType: string;
+  dimensions: string;
+  sizeMb: number;
+  downloads: number;
+  uploadedAt: string;
+  deletedAt?: string | null; // null = aktif, ISO timestamp = berada di Sampah
+  // Optional fields bridged from Telegram/Firestore/EXIF
+  originalFilename?: string;
+  originalFormat?: string;
+  wasRaw?: boolean;
+  telegramFileId?: string;
+  thumbTelegramFileId?: string;
+  exif?: ExifSummary;
+  storageProvider?: string;
+}
+
+export interface AnalyticsSeriesPoint {
+  label: string;
+  downloads: number;
+  visits: number;
+}
+
+export interface ActivityLog {
+  id: string;
+  type:
+    | 'download'
+    | 'visit'
+    | 'upload'
+    | 'folder_create'
+    | 'folder_update'
+    | 'trash_move'
+    | 'trash_restore'
+    | 'trash_purge';
+  message: string;
+  folderId?: string;
+  createdAt: string;
+}
+
+export interface WorkspaceSettings {
+  workspaceName: string;
+  shareDomain: string;
+  allowOriginalDownload: boolean;
+  autoWatermark: boolean;
+  defaultExpiryDays: 0 | 7 | 30;
+  trashRetentionDays: 7 | 14 | 30 | 60;
+  storageLimitMb: number;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;

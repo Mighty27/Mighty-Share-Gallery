@@ -242,7 +242,7 @@ export function ProtectedImage({
     return (
       <div
         ref={containerRef}
-        className={`flex flex-col items-center justify-center bg-zinc-100 text-zinc-400 ${
+        className={`flex flex-col items-center justify-center bg-[#F3F4F6] dark:bg-[#18181C] text-[#6B7280] dark:text-[#71717A] ${
           needsMinHeight ? 'min-h-[160px]' : ''
         } ${className}`}
         aria-label={alt}
