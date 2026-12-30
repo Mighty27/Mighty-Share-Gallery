@@ -22,15 +22,29 @@ import {
   Percent,
 } from 'lucide-react';
 import { buildAnalyticsSeries } from '../data/mockWorkspace';
-import { formatRelativeIndonesian, type ThemeMode } from '../services/workspaceService';
-import type { ActivityLog, AnalyticsRange, Folder, MediaItem } from '../types';
+import {
+  buildRealAnalyticsSeries,
+  computePeriodDelta,
+  formatRelativeIndonesian,
+  type ThemeMode,
+} from '../services/workspaceService';
+import type {
+  ActivityLog,
+  AnalyticsEventRecord,
+  AnalyticsRange,
+  Folder,
+  MediaItem,
+} from '../types';
+import { ProtectedImage } from './ProtectedImage';
 import { StatusBadge } from './StatusBadge';
 
 interface DashboardOverviewProps {
   theme: ThemeMode;
+  mode: 'demo' | 'firebase';
   activeFolders: Folder[];
   activeMedia: MediaItem[];
   activities: ActivityLog[];
+  analyticsEvents: AnalyticsEventRecord[];
   copiedFolderId: string | null;
   onCopyShareLink: (folder: Folder) => void;
   onOpenFolderInMedia: (folderId: string) => void;
@@ -39,9 +53,11 @@ interface DashboardOverviewProps {
 
 export function DashboardOverview({
   theme,
+  mode,
   activeFolders,
   activeMedia,
   activities,
+  analyticsEvents,
   copiedFolderId,
   onCopyShareLink,
   onOpenFolderInMedia,
@@ -65,10 +81,21 @@ export function DashboardOverview({
     };
   }, [activeFolders]);
 
-  const chartData = useMemo(
-    () => buildAnalyticsSeries(range, kpi.totalVisits, kpi.totalDownloads),
-    [range, kpi.totalVisits, kpi.totalDownloads]
+  const visitDelta = useMemo(
+    () => (mode === 'firebase' ? computePeriodDelta(analyticsEvents, 'visit', 7) : null),
+    [mode, analyticsEvents]
   );
+  const downloadDelta = useMemo(
+    () => (mode === 'firebase' ? computePeriodDelta(analyticsEvents, 'download', 7) : null),
+    [mode, analyticsEvents]
+  );
+
+  const chartData = useMemo(() => {
+    if (mode === 'firebase') {
+      return buildRealAnalyticsSeries(range, analyticsEvents);
+    }
+    return buildAnalyticsSeries(range, kpi.totalVisits, kpi.totalDownloads);
+  }, [mode, range, analyticsEvents, kpi.totalVisits, kpi.totalDownloads]);
 
   const isDark = theme === 'dark';
   const gridColor = isDark ? '#232329' : '#E6E8EC';
@@ -77,12 +104,13 @@ export function DashboardOverview({
   const downloadStroke = isDark ? '#6366F1' : '#4F46E5';
 
   const folderMediaCounts = useMemo(() => {
-    const counts = new Map<string, { count: number; cover?: string }>();
+    const counts = new Map<string, { count: number; cover?: string; coverItem?: MediaItem }>();
     for (const m of activeMedia) {
       const prev = counts.get(m.folderId) || { count: 0 };
       counts.set(m.folderId, {
         count: prev.count + 1,
         cover: prev.cover || m.thumbnailUrl || m.url,
+        coverItem: prev.coverItem || m,
       });
     }
     return counts;
@@ -100,8 +128,10 @@ export function DashboardOverview({
           <p className="text-2xl font-semibold tracking-tight tabular-nums text-[#111827] dark:text-[#F4F4F5]">
             {kpi.totalVisits.toLocaleString('id-ID')}
           </p>
-          <p className="text-xs tabular-nums text-emerald-600 dark:text-emerald-400">
-            +14.2% dibanding periode lalu
+          <p className="text-xs tabular-nums text-[#6B7280] dark:text-[#71717A]">
+            {mode === 'firebase'
+              ? visitDelta?.percentText || 'Menunggu kunjungan tautan publik'
+              : 'Data simulasi workspace demo'}
           </p>
         </div>
 
@@ -113,8 +143,10 @@ export function DashboardOverview({
           <p className="text-2xl font-semibold tracking-tight tabular-nums text-[#4F46E5] dark:text-[#6366F1]">
             {kpi.totalDownloads.toLocaleString('id-ID')}
           </p>
-          <p className="text-xs tabular-nums text-emerald-600 dark:text-emerald-400">
-            +18.6% unduhan resolusi penuh
+          <p className="text-xs tabular-nums text-[#6B7280] dark:text-[#71717A]">
+            {mode === 'firebase'
+              ? downloadDelta?.percentText || 'Menunggu unduhan resolusi penuh'
+              : 'Data simulasi workspace demo'}
           </p>
         </div>
 
@@ -155,7 +187,9 @@ export function DashboardOverview({
                 Total Unduhan &amp; Kunjungan
               </h2>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5">
-                Tren performa seluruh folder aktif (tidak termasuk Sampah)
+                {mode === 'firebase'
+                  ? 'Data nyata dari seluruh tautan berbagi folder aktif'
+                  : 'Tren simulasi seluruh folder aktif (mode demo)'}
               </p>
             </div>
 
@@ -209,6 +243,7 @@ export function DashboardOverview({
                   axisLine={false}
                 />
                 <YAxis
+                  allowDecimals={false}
                   stroke={tickColor}
                   tick={{ fill: tickColor, fontSize: 11 }}
                   tickLine={false}
@@ -319,7 +354,7 @@ export function DashboardOverview({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5" />
-              <span>+ Folder Baru</span>
+              <span>Folder Baru</span>
             </button>
           </div>
         ) : (
@@ -340,6 +375,7 @@ export function DashboardOverview({
                   const mediaStats = folderMediaCounts.get(folder.id);
                   const fileCount =
                     mediaStats?.count ?? folder.firestorePhotoCount ?? 0;
+                  const coverItem = mediaStats?.coverItem;
                   const thumbUrl = folder.coverUrl || mediaStats?.cover;
 
                   return (
@@ -350,7 +386,16 @@ export function DashboardOverview({
                       <td className="py-3 pl-5 sm:pl-6 pr-3">
                         <div className="flex items-center gap-3 min-w-[200px]">
                           <div className="w-9 h-9 rounded-lg bg-[#F3F4F6] dark:bg-[#1E1E24] border border-[#E6E8EC] dark:border-[#232329] overflow-hidden shrink-0 flex items-center justify-center">
-                            {thumbUrl ? (
+                            {folder.coverTelegramFileId || coverItem?.telegramFileId || coverItem?.thumbTelegramFileId ? (
+                              <ProtectedImage
+                                photoId={coverItem?.id || folder.id}
+                                telegramFileId={coverItem?.telegramFileId || folder.coverTelegramFileId}
+                                thumbTelegramFileId={coverItem?.thumbTelegramFileId || folder.coverTelegramFileId}
+                                thumbMode
+                                alt={folder.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : thumbUrl ? (
                               <img
                                 src={thumbUrl}
                                 alt={folder.name}

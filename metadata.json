@@ -1,6 +1,5 @@
 {
-  "name": "LensaArsip — Galeri Foto Publik & Folder PIN",
-  "description": "Galeri fotografi bersih dengan berbagi folder terkunci PIN, konverter RAW ke JPG berkualitas penuh dengan pelestarian metadata EXIF, dan penyimpanan Bot Telegram.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "Mighty Share Workspace — Galeri Foto & Tautan Klien",
+  "description": "Ruang kerja fotografi modern dengan manajemen folder klien, tautan berbagi berproteksi kata sandi, konverter RAW ke JPG kualitas penuh dengan pelestarian metadata EXIF, analitik real-time, client proofing, dan penyimpanan Bot Telegram.",
+  "requestFramePermissions": []
 }

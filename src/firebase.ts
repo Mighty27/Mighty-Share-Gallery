@@ -69,16 +69,33 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
+export const firebaseProjectInfo = {
+  projectId: firebaseConfig.projectId || '',
+  databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+  configured: Boolean(
+    firebaseConfig.projectId &&
+      firebaseConfig.projectId !== 'remixed-project-id' &&
+      firebaseConfig.apiKey
+  ),
+};
+
+export async function checkFirestoreHealth(): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  const start = performance.now();
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      await getDocFromServer(doc(db, 'users', uid));
     }
+    return { ok: true, latencyMs: Math.round(performance.now() - start) };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - start),
+      error: msg.includes('offline') ? 'Klien sedang offline.' : msg,
+    };
   }
 }
-testConnection();
 
 const UID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const profileSyncQueues = new Map<string, Promise<void>>();

@@ -5,6 +5,7 @@ import type { Folder, FolderStatus } from '../types';
 
 interface FolderCreateEditModalProps {
   isOpen: boolean;
+  mode: 'demo' | 'firebase';
   editingFolder: Folder | null;
   onClose: () => void;
   onSubmit: (payload: {
@@ -13,11 +14,20 @@ interface FolderCreateEditModalProps {
     description: string;
     status: FolderStatus;
     password?: string;
+    expiresAt?: string | null;
   }) => Promise<void> | void;
+}
+
+function isoToDateInput(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
 }
 
 export function FolderCreateEditModal({
   isOpen,
+  mode,
   editingFolder,
   onClose,
   onSubmit,
@@ -28,8 +38,11 @@ export function FolderCreateEditModal({
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<FolderStatus>('protected');
   const [password, setPassword] = useState('');
+  const [expiryDate, setExpiryDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isSlugLocked = Boolean(editingFolder && mode === 'firebase');
 
   useEffect(() => {
     if (isOpen) {
@@ -40,6 +53,7 @@ export function FolderCreateEditModal({
         setDescription(editingFolder.description);
         setStatus(editingFolder.status);
         setPassword('');
+        setExpiryDate(isoToDateInput(editingFolder.expiresAt));
       } else {
         setName('');
         setSlug('');
@@ -47,16 +61,26 @@ export function FolderCreateEditModal({
         setDescription('');
         setStatus('protected');
         setPassword('');
+        setExpiryDate('');
       }
       setError(null);
     }
   }, [isOpen, editingFolder]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, submitting, onClose]);
+
   if (!isOpen) return null;
 
   const handleNameChange = (val: string) => {
     setName(val);
-    if (!slugTouched) {
+    if (!slugTouched && !isSlugLocked) {
       setSlug(val.trim() ? slugifyWorkspaceName(val) : '');
     }
   };
@@ -71,7 +95,9 @@ export function FolderCreateEditModal({
       return;
     }
 
-    const finalSlug = slugifyWorkspaceName(slug || cleanName);
+    const finalSlug = isSlugLocked
+      ? editingFolder!.slug
+      : slugifyWorkspaceName(slug || cleanName);
     const needsNewPass =
       status === 'protected' && (!editingFolder || editingFolder.status !== 'protected');
 
@@ -84,6 +110,10 @@ export function FolderCreateEditModal({
       return;
     }
 
+    const expiresAt = expiryDate
+      ? new Date(`${expiryDate}T23:59:59.999Z`).toISOString()
+      : null;
+
     setSubmitting(true);
     try {
       await onSubmit({
@@ -92,6 +122,7 @@ export function FolderCreateEditModal({
         description: description.trim().slice(0, 300),
         status,
         password: status === 'protected' ? password.trim() || undefined : undefined,
+        expiresAt,
       });
       onClose();
     } catch (err) {
@@ -109,8 +140,12 @@ export function FolderCreateEditModal({
       role="dialog"
       aria-modal="true"
       aria-label={editingFolder ? 'Edit Folder' : 'Buat Folder Baru'}
+      onClick={() => !submitting && onClose()}
     >
-      <div className="w-full max-w-md bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl shadow-2xl overflow-hidden">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[90dvh] flex flex-col bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl shadow-2xl overflow-hidden"
+      >
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[#E6E8EC] dark:border-[#232329]">
           <div className="flex items-center gap-2.5">
             <FolderPlus className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
@@ -121,6 +156,7 @@ export function FolderCreateEditModal({
           <button
             type="button"
             onClick={onClose}
+            disabled={submitting}
             className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#111827] dark:text-[#71717A] dark:hover:text-[#F4F4F5] cursor-pointer"
             aria-label="Tutup modal"
           >
@@ -128,7 +164,7 @@ export function FolderCreateEditModal({
           </button>
         </div>
 
-        <form onSubmit={handleFormSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleFormSubmit} className="p-6 space-y-4 overflow-y-auto">
           <div>
             <label
               htmlFor="prd-folder-name"
@@ -152,7 +188,7 @@ export function FolderCreateEditModal({
               htmlFor="prd-folder-slug"
               className="block text-xs font-medium text-[#111827] dark:text-[#F4F4F5] mb-1.5"
             >
-              Slug Tautan Publik (Otomatis)
+              Slug Tautan Publik {isSlugLocked ? '(Tetap)' : '(Otomatis)'}
             </label>
             <div className="flex items-center rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] overflow-hidden">
               <span className="px-3 text-xs font-mono text-[#6B7280] dark:text-[#71717A] border-r border-[#E6E8EC] dark:border-[#232329] py-2">
@@ -162,15 +198,23 @@ export function FolderCreateEditModal({
                 id="prd-folder-slug"
                 type="text"
                 maxLength={100}
+                readOnly={isSlugLocked}
                 value={slug}
                 onChange={(e) => {
                   setSlugTouched(true);
                   setSlug(e.target.value);
                 }}
                 placeholder="dokumentasi-pernikahan"
-                className="flex-1 px-3 py-2 text-xs font-mono bg-transparent text-[#111827] dark:text-[#F4F4F5] focus:outline-none"
+                className={`flex-1 px-3 py-2 text-xs font-mono bg-transparent text-[#111827] dark:text-[#F4F4F5] focus:outline-none ${
+                  isSlugLocked ? 'opacity-60 cursor-not-allowed' : ''
+                }`}
               />
             </div>
+            {isSlugLocked && (
+              <p className="text-[11px] text-[#6B7280] dark:text-[#71717A] mt-1">
+                Slug tautan cloud dikunci agar link yang sudah dibagikan ke klien tidak rusak.
+              </p>
+            )}
           </div>
 
           <div>
@@ -241,6 +285,33 @@ export function FolderCreateEditModal({
             </div>
           )}
 
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor="prd-folder-expiry"
+                className="text-xs font-medium text-[#111827] dark:text-[#F4F4F5]"
+              >
+                Batas Kedaluwarsa Tautan (Opsional)
+              </label>
+              {expiryDate && (
+                <button
+                  type="button"
+                  onClick={() => setExpiryDate('')}
+                  className="text-[11px] text-[#4F46E5] dark:text-[#6366F1] hover:underline cursor-pointer"
+                >
+                  Hapus batas
+                </button>
+              )}
+            </div>
+            <input
+              id="prd-folder-expiry"
+              type="date"
+              value={expiryDate}
+              onChange={(e) => setExpiryDate(e.target.value)}
+              className="w-full px-3.5 py-2 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] dark:focus:border-[#6366F1]"
+            />
+          </div>
+
           {error && (
             <div
               role="alert"
@@ -255,6 +326,7 @@ export function FolderCreateEditModal({
             <button
               type="button"
               onClick={onClose}
+              disabled={submitting}
               className="px-4 py-2 text-xs font-medium rounded-lg bg-[#F3F4F6] dark:bg-[#232329] text-[#111827] dark:text-[#F4F4F5] cursor-pointer"
             >
               Batal

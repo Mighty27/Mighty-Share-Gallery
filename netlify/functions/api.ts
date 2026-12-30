@@ -7,13 +7,43 @@ const GOOGLE_CERTS_URL =
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
 
-async function getGooglePublicCerts(): Promise<Record<string, string>> {
+// Basic per-instance sliding-window rate limiter for proxy endpoints
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
-  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+  const cur = rateBuckets.get(key);
+  if (!cur || now >= cur.resetAt) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    if (rateBuckets.size > 500) {
+      for (const [k, v] of rateBuckets) {
+        if (now >= v.resetAt) rateBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+  if (cur.count >= maxRequests) {
+    return false;
+  }
+  cur.count += 1;
+  return true;
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers.get('x-forwarded-for') || '';
+  if (forwarded) return forwarded.split(',')[0].trim();
+  return req.headers.get('x-nf-client-connection-ip') || 'unknown';
+}
+
+async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
 
-  const resp = await fetch(GOOGLE_CERTS_URL);
+  const resp = await fetch(GOOGLE_CERTS_URL, {
+    signal: AbortSignal.timeout(10000),
+  });
   if (!resp.ok) {
     throw new Error(`Gagal memuat sertifikat publik Firebase (HTTP ${resp.status}).`);
   }
@@ -83,8 +113,13 @@ async function verifyCallerUid(req: Request): Promise<string | null> {
   if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
 
   try {
-    const certs = await getGooglePublicCerts();
-    const certPem = certs[header.kid];
+    let certs = await getGooglePublicCerts(false);
+    let certPem = certs[header.kid];
+    // Handle Google key rotation by force-refreshing once when kid is missing
+    if (!certPem) {
+      certs = await getGooglePublicCerts(true);
+      certPem = certs[header.kid];
+    }
     if (!certPem) return null;
 
     const verifier = crypto.createVerify('RSA-SHA256');
@@ -100,7 +135,10 @@ async function verifyCallerUid(req: Request): Promise<string | null> {
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+    },
   });
 }
 
@@ -117,7 +155,9 @@ async function getTelegramStatus() {
     return { configured: false, botUsername: null, error: null };
   }
   try {
-    const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/getMe`);
+    const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/getMe`, {
+      signal: AbortSignal.timeout(8000),
+    });
     const raw = await resp.text();
     const data = JSON.parse(raw) as {
       ok: boolean;
@@ -161,7 +201,7 @@ export default async function handler(req: Request): Promise<Response> {
       .replace(/^\/api/, '') || '/';
 
   if (req.method === 'GET' && routePath === '/health') {
-    return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, runtime: 'netlify' });
   }
 
   if (req.method === 'GET' && routePath === '/auth/status') {
@@ -171,11 +211,17 @@ export default async function handler(req: Request): Promise<Response> {
       role: uid ? 'user' : null,
       user: uid ? { id: uid, email: '', name: '' } : null,
       unlockedFolderId: null,
+      runtime: 'netlify',
       telegram,
     });
   }
 
   if (req.method === 'POST' && routePath === '/telegram/upload') {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`upload:${ip}`, 120, 60_000)) {
+      return jsonResponse({ error: 'Terlalu banyak permintaan unggah. Coba sebentar lagi.' }, 429);
+    }
+
     const uid = await verifyCallerUid(req);
     if (!uid) {
       return jsonResponse(
@@ -247,6 +293,7 @@ export default async function handler(req: Request): Promise<Response> {
         const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/sendDocument`, {
           method: 'POST',
           body: tgForm,
+          signal: AbortSignal.timeout(25000),
         });
 
         const rawText = await resp.text();
@@ -303,6 +350,11 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   if (req.method === 'GET' && routePath.startsWith('/telegram/file/')) {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`file:${ip}`, 300, 60_000)) {
+      return jsonResponse({ error: 'Terlalu banyak permintaan media. Coba sebentar lagi.' }, 429);
+    }
+
     const fileId = decodeURIComponent(routePath.slice('/telegram/file/'.length)).trim();
     if (!fileId || !/^[a-zA-Z0-9_-]{8,256}$/.test(fileId)) {
       return jsonResponse({ error: 'ID berkas Telegram tidak valid.' }, 400);
@@ -316,9 +368,31 @@ export default async function handler(req: Request): Promise<Response> {
       );
     }
 
+    // Optional strict token check when MEDIA_SIGNING_SECRET is configured on Netlify
+    const signingSecret = process.env.MEDIA_SIGNING_SECRET?.trim();
+    const download = url.searchParams.get('download') === '1';
+    const isThumb = url.searchParams.get('thumb') === '1';
+    if (signingSecret) {
+      const sig = url.searchParams.get('sig') || '';
+      const exp = Number(url.searchParams.get('exp') || '0');
+      if (!sig || !Number.isFinite(exp) || exp < Date.now()) {
+        return jsonResponse({ error: 'Tanda tangan URL media tidak valid atau kedaluwarsa.' }, 403);
+      }
+      const expected = crypto
+        .createHmac('sha256', signingSecret)
+        .update(`${fileId}:${exp}`)
+        .digest('base64url');
+      const a = Buffer.from(sig);
+      const b = Buffer.from(expected);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return jsonResponse({ error: 'Akses berkas ditolak.' }, 403);
+      }
+    }
+
     try {
       const metaResp = await fetch(
-        `https://api.telegram.org/bot${env.botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+        `https://api.telegram.org/bot${env.botToken}/getFile?file_id=${encodeURIComponent(fileId)}`,
+        { signal: AbortSignal.timeout(10000) }
       );
       const metaRaw = await metaResp.text();
       let metaJson: {
@@ -344,7 +418,8 @@ export default async function handler(req: Request): Promise<Response> {
       }
 
       const binResp = await fetch(
-        `https://api.telegram.org/file/bot${env.botToken}/${metaJson.result.file_path}`
+        `https://api.telegram.org/file/bot${env.botToken}/${metaJson.result.file_path}`,
+        { signal: AbortSignal.timeout(25000) }
       );
       if (!binResp.ok || !binResp.body) {
         return jsonResponse(
@@ -353,9 +428,10 @@ export default async function handler(req: Request): Promise<Response> {
         );
       }
 
-      const download = url.searchParams.get('download') === '1';
       const headers = new Headers();
       headers.set('Content-Type', 'image/jpeg');
+      headers.set('X-Content-Type-Options', 'nosniff');
+      headers.set('X-Thumbnail-Fallback', isThumb ? 'client-downsample' : '0');
       headers.set(
         'Cache-Control',
         download ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'

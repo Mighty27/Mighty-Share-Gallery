@@ -48,7 +48,12 @@ service cloud.firestore {
 
     function isFolderPublicParent(folderId) {
       return exists(/databases/$(database)/documents/folders/$(folderId))
-        && parentFolder(folderId).isPublic == true;
+        && parentFolder(folderId).isPublic == true
+        && (!('deletedAt' in parentFolder(folderId)) || parentFolder(folderId).deletedAt == null);
+    }
+
+    function isNullableIsoString(val) {
+      return val == null || (val is string && val.size() <= 40);
     }
 
     function isValidUserProfile(data, userId) {
@@ -67,14 +72,49 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWorkspaceSettings(data) {
+      return data.keys().hasAll([
+          'workspaceName', 'shareDomain', 'allowOriginalDownload', 'autoWatermark',
+          'defaultExpiryDays', 'trashRetentionDays', 'storageLimitMb', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceName', 'shareDomain', 'allowOriginalDownload', 'autoWatermark',
+          'defaultExpiryDays', 'trashRetentionDays', 'storageLimitMb',
+          'allowClientProofing', 'updatedAt'
+        ])
+        && data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 100
+        && data.shareDomain is string && data.shareDomain.size() <= 160
+        && data.allowOriginalDownload is bool
+        && data.autoWatermark is bool
+        && (!('allowClientProofing' in data) || data.allowClientProofing is bool)
+        && data.defaultExpiryDays in [0, 7, 30]
+        && data.trashRetentionDays in [7, 14, 30, 60]
+        && data.storageLimitMb is int && data.storageLimitMb >= 100 && data.storageLimitMb <= 1048576
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data, activityId) {
+      return data.keys().hasAll(['id', 'type', 'message', 'createdAt'])
+        && data.keys().hasOnly(['id', 'type', 'message', 'folderId', 'createdAt'])
+        && data.id is string && data.id == activityId && isValidId(data.id)
+        && data.type in [
+          'download', 'visit', 'upload', 'folder_create', 'folder_update',
+          'trash_move', 'trash_restore', 'trash_purge', 'proofing'
+        ]
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 240
+        && (!('folderId' in data) || data.folderId == null || (data.folderId is string && isValidId(data.folderId)))
+        && data.createdAt is timestamp;
+    }
+
     function isValidFolder(data, folderId) {
       return data.keys().hasAll([
           'id', 'slug', 'name', 'description', 'isPublic', 'ownerId', 'ownerName',
           'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'slug', 'name', 'description', 'isPublic', 'ownerId', 'ownerName',
-          'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId', 'createdAt', 'updatedAt'
+          'id', 'slug', 'name', 'description', 'isPublic', 'visibility', 'ownerId', 'ownerName',
+          'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId',
+          'expiresAt', 'deletedAt', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == folderId
@@ -86,6 +126,7 @@ service cloud.firestore {
         && data.description is string
         && data.description.size() <= 300
         && data.isPublic is bool
+        && (!('visibility' in data) || data.visibility in ['public', 'protected', 'private'])
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerName is string
@@ -99,6 +140,8 @@ service cloud.firestore {
         && data.rawCount >= 0
         && data.coverTelegramFileId is string
         && data.coverTelegramFileId.size() <= 300
+        && (!('expiresAt' in data) || isNullableIsoString(data.expiresAt))
+        && (!('deletedAt' in data) || isNullableIsoString(data.deletedAt))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -138,7 +181,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'folderId', 'ownerId', 'title', 'originalFilename', 'originalFormat',
           'wasRaw', 'fileSize', 'width', 'height', 'storageProvider', 'telegramFileId',
-          'thumbTelegramFileId', 'metadataPreserved', 'exif', 'createdAt'
+          'thumbTelegramFileId', 'metadataPreserved', 'exif', 'tags', 'deletedAt', 'createdAt'
         ])
         && data.id is string
         && data.id == photoId
@@ -169,6 +212,8 @@ service cloud.firestore {
         && data.telegramFileId is string
         && data.telegramFileId.size() <= 300
         && (!('thumbTelegramFileId' in data) || (data.thumbTelegramFileId is string && data.thumbTelegramFileId.size() <= 300))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 20))
+        && (!('deletedAt' in data) || isNullableIsoString(data.deletedAt))
         && data.metadataPreserved is bool
         && data.exif is map
         && data.exif.keys().hasOnly([
@@ -177,6 +222,29 @@ service cloud.firestore {
           'gpsLatitude', 'gpsLongitude'
         ])
         && data.createdAt is timestamp;
+    }
+
+    function isValidAnalyticsEvent(data, folderId, eventId) {
+      return data.keys().hasAll(['id', 'folderId', 'type', 'count', 'createdAt'])
+        && data.keys().hasOnly(['id', 'folderId', 'type', 'photoId', 'count', 'createdAt'])
+        && data.id is string && data.id == eventId && isValidId(data.id)
+        && data.folderId is string && data.folderId == folderId && isValidId(data.folderId)
+        && data.type in ['visit', 'download']
+        && (!('photoId' in data) || data.photoId == null || (data.photoId is string && isValidId(data.photoId)))
+        && data.count is int && data.count >= 1 && data.count <= 100
+        && isRecentServerTime(data.createdAt);
+    }
+
+    function isValidProofingSelection(data, folderId, selectionId) {
+      return data.keys().hasAll(['id', 'folderId', 'clientName', 'note', 'photoIds', 'photoTitles', 'createdAt'])
+        && data.keys().hasOnly(['id', 'folderId', 'clientName', 'note', 'photoIds', 'photoTitles', 'createdAt'])
+        && data.id is string && data.id == selectionId && isValidId(data.id)
+        && data.folderId is string && data.folderId == folderId && isValidId(data.folderId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 80
+        && data.note is string && data.note.size() <= 400
+        && data.photoIds is list && data.photoIds.size() >= 1 && data.photoIds.size() <= 200
+        && data.photoTitles is list && data.photoTitles.size() >= 1 && data.photoTitles.size() <= 200
+        && isRecentServerTime(data.createdAt);
     }
 
     match /users/{userId} {
@@ -198,6 +266,32 @@ service cloud.firestore {
         && isRecentServerTime(incoming().updatedAt);
 
       allow delete: if false;
+
+      match /meta/{docId} {
+        allow get: if isValidId(userId) && docId == 'settings' && isOwner(userId);
+        allow list: if false;
+
+        allow create, update: if isValidId(userId)
+          && docId == 'settings'
+          && isOwner(userId)
+          && isValidWorkspaceSettings(incoming())
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isValidId(userId) && docId == 'settings' && isOwner(userId);
+      }
+
+      match /activities/{activityId} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId)
+          && isValidId(activityId)
+          && isOwner(userId)
+          && isValidActivityLog(incoming(), activityId)
+          && isRecentServerTime(incoming().createdAt);
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+      }
     }
 
     match /folders/{folderId} {
@@ -216,8 +310,8 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid
         && isValidFolder(incoming(), folderId)
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'description', 'isPublic', 'photoCount', 'totalBytes',
-          'rawCount', 'coverTelegramFileId', 'updatedAt'
+          'name', 'description', 'isPublic', 'visibility', 'photoCount', 'totalBytes',
+          'rawCount', 'coverTelegramFileId', 'expiresAt', 'deletedAt', 'updatedAt'
         ])
         && incoming().id == existing().id
         && incoming().slug == existing().slug
@@ -286,12 +380,47 @@ service cloud.firestore {
           && isValidPhoto(incoming(), folderId, photoId)
           && isRecentServerTime(incoming().createdAt);
 
-        allow update: if false;
+        allow update: if isValidId(folderId)
+          && isValidId(galleryKey)
+          && isValidId(photoId)
+          && isOwnerOfParentFolder(folderId)
+          && isValidPhoto(incoming(), folderId, photoId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'tags', 'deletedAt'])
+          && incoming().id == existing().id
+          && incoming().folderId == existing().folderId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt;
 
         allow delete: if isValidId(folderId)
           && isValidId(galleryKey)
           && isValidId(photoId)
           && isOwnerOfParentFolder(folderId);
+      }
+
+      // Append-only public visit/download analytics events (readable/deletable only by owner)
+      match /analyticsEvents/{eventId} {
+        allow get, list: if isValidId(folderId) && isOwnerOfParentFolder(folderId);
+
+        allow create: if isValidId(folderId)
+          && isValidId(eventId)
+          && exists(/databases/$(database)/documents/folders/$(folderId))
+          && isValidAnalyticsEvent(incoming(), folderId, eventId);
+
+        allow update: if false;
+        allow delete: if isValidId(folderId) && isValidId(eventId) && isOwnerOfParentFolder(folderId);
+      }
+
+      // Client proofing selections submitted by gallery visitors (readable/deletable only by owner)
+      match /proofing/{selectionId} {
+        allow get, list: if isValidId(folderId) && isOwnerOfParentFolder(folderId);
+
+        allow create: if isValidId(folderId)
+          && isValidId(selectionId)
+          && exists(/databases/$(database)/documents/folders/$(folderId))
+          && isValidProofingSelection(incoming(), folderId, selectionId);
+
+        allow update: if false;
+        allow delete: if isValidId(folderId) && isValidId(selectionId) && isOwnerOfParentFolder(folderId);
       }
     }
   }

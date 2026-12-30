@@ -9,27 +9,33 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowUpRight, Check, Copy, Link2 } from 'lucide-react';
-import type { ThemeMode } from '../services/workspaceService';
-import type { Folder, WorkspaceSettings } from '../types';
+import { ArrowUpRight, Check, Copy, Heart, Link2, QrCode, Trash2 } from 'lucide-react';
+import { formatRelativeIndonesian, type ThemeMode } from '../services/workspaceService';
+import type { Folder, ProofingSelection, WorkspaceSettings } from '../types';
 import { StatusBadge } from './StatusBadge';
 
 interface AnalyticsLinksViewProps {
   theme: ThemeMode;
   activeFolders: Folder[];
+  proofingSelections: ProofingSelection[];
   settings: WorkspaceSettings;
   copiedFolderId: string | null;
   onCopyShareLink: (folder: Folder) => void;
+  onOpenQrCode: (folder: Folder) => void;
   onOpenPublicPreview: (folder: Folder) => void;
+  onDeleteProofingSelection: (selection: ProofingSelection) => void;
 }
 
 export function AnalyticsLinksView({
   theme,
   activeFolders,
+  proofingSelections,
   settings,
   copiedFolderId,
   onCopyShareLink,
+  onOpenQrCode,
   onOpenPublicPreview,
+  onDeleteProofingSelection,
 }: AnalyticsLinksViewProps) {
   const isDark = theme === 'dark';
   const gridColor = isDark ? '#232329' : '#E6E8EC';
@@ -53,6 +59,12 @@ export function AnalyticsLinksView({
     const totalVisits = activeFolders.reduce((s, f) => s + f.visits, 0);
     const totalDownloads = activeFolders.reduce((s, f) => s + f.downloads, 0);
     return { publicLinks, protectedLinks, totalVisits, totalDownloads };
+  }, [activeFolders]);
+
+  const folderNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of activeFolders) map.set(f.id, f.name);
+    return map;
   }, [activeFolders]);
 
   const domainBase = (settings.shareDomain || window.location.origin)
@@ -117,6 +129,7 @@ export function AnalyticsLinksView({
                   axisLine={false}
                 />
                 <YAxis
+                  allowDecimals={false}
                   stroke={tickColor}
                   tick={{ fill: tickColor, fontSize: 11 }}
                   tickLine={false}
@@ -152,7 +165,7 @@ export function AnalyticsLinksView({
             Log Tautan Berbagi
           </h2>
           <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5">
-            Salin URL publik atau uji pratinjau halaman berbagi klien sekali klik
+            Salin URL publik, tampilkan QR Code, atau uji pratinjau halaman berbagi klien sekali klik
           </p>
         </div>
 
@@ -203,6 +216,15 @@ export function AnalyticsLinksView({
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() => onOpenQrCode(folder)}
+                          className="p-1.5 rounded-md border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] hover:bg-zinc-50 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] cursor-pointer"
+                          title="Tampilkan QR Code"
+                          aria-label={`QR Code ${folder.name}`}
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onCopyShareLink(folder)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] hover:bg-zinc-50 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] cursor-pointer"
                         >
@@ -227,6 +249,75 @@ export function AnalyticsLinksView({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Client Proofing Selections Inbox */}
+      <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 flex items-center justify-between gap-3 border-b border-[#E6E8EC] dark:border-[#232329]">
+          <div>
+            <h2 className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] inline-flex items-center gap-2">
+              <Heart className="w-4 h-4 text-rose-500" />
+              <span>Pilihan Favorit Klien (Client Proofing)</span>
+            </h2>
+            <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5">
+              Daftar foto yang ditandai klien melalui halaman berbagi publik untuk editing atau cetak
+            </p>
+          </div>
+          <span className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A]">
+            {proofingSelections.length} kiriman
+          </span>
+        </div>
+
+        {proofingSelections.length === 0 ? (
+          <div className="p-8 text-center text-xs text-[#6B7280] dark:text-[#71717A]">
+            Belum ada seleksi favorit yang dikirim klien.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E6E8EC] dark:divide-[#232329]">
+            {proofingSelections.map((sel) => (
+              <div key={sel.id} className="p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[#111827] dark:text-[#F4F4F5]">
+                      {sel.clientName}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[11px] bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 font-mono tabular-nums">
+                      {sel.photoIds.length} foto
+                    </span>
+                    <span className="text-[11px] text-[#6B7280] dark:text-[#71717A]">
+                      {folderNameMap.get(sel.folderId) || 'Folder'} · {formatRelativeIndonesian(sel.createdAt)}
+                    </span>
+                  </div>
+                  {sel.note && (
+                    <p className="text-xs text-[#6B7280] dark:text-[#A1A1AA]">{sel.note}</p>
+                  )}
+                  <p className="text-[11px] font-mono text-[#6B7280] dark:text-[#71717A] break-words">
+                    {sel.photoTitles.join(', ')}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigator.clipboard.writeText(sel.photoTitles.join('\n'))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#E6E8EC] dark:border-[#232329] hover:bg-[#F8F9FA] dark:hover:bg-white/5 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Salin Daftar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteProofingSelection(sel)}
+                    className="p-1.5 rounded-md text-[#6B7280] hover:text-[#BE123C] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 cursor-pointer"
+                    aria-label="Hapus kiriman seleksi"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>

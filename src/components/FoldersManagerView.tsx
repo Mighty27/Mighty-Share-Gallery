@@ -1,15 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   Copy,
   Edit3,
   FolderLock,
   FolderOpen,
   FolderPlus,
+  QrCode,
   Search,
   Trash2,
 } from 'lucide-react';
+import { isFolderExpired } from '../services/workspaceService';
 import type { Folder, FolderStatus, MediaItem } from '../types';
+import { ProtectedImage } from './ProtectedImage';
 import { StatusBadge } from './StatusBadge';
 
 interface FoldersManagerViewProps {
@@ -20,6 +24,7 @@ interface FoldersManagerViewProps {
   onEditFolder: (folder: Folder) => void;
   onOpenFolder: (folderId: string) => void;
   onCopyShareLink: (folder: Folder) => void;
+  onOpenQrCode: (folder: Folder) => void;
   onMoveFolderToTrash: (folder: Folder) => Promise<void> | void;
 }
 
@@ -31,6 +36,7 @@ export function FoldersManagerView({
   onEditFolder,
   onOpenFolder,
   onCopyShareLink,
+  onOpenQrCode,
   onMoveFolderToTrash,
 }: FoldersManagerViewProps) {
   const [search, setSearch] = useState('');
@@ -39,12 +45,13 @@ export function FoldersManagerView({
   const [movingId, setMovingId] = useState<string | null>(null);
 
   const mediaByFolder = useMemo(() => {
-    const map = new Map<string, { count: number; cover?: string }>();
+    const map = new Map<string, { count: number; cover?: string; coverItem?: MediaItem }>();
     for (const m of activeMedia) {
       const prev = map.get(m.folderId) || { count: 0 };
       map.set(m.folderId, {
         count: prev.count + 1,
         cover: prev.cover || m.thumbnailUrl || m.url,
+        coverItem: prev.coverItem || m,
       });
     }
     return map;
@@ -124,7 +131,7 @@ export function FoldersManagerView({
           className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
         >
           <FolderPlus className="w-3.5 h-3.5" />
-          <span>+ Folder Baru</span>
+          <span>Folder Baru</span>
         </button>
       </div>
 
@@ -143,28 +150,41 @@ export function FoldersManagerView({
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
-            <span>+ Folder Baru</span>
+            <span>Folder Baru</span>
           </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((folder) => {
             const mediaMeta = mediaByFolder.get(folder.id);
+            const coverItem = mediaMeta?.coverItem;
             const cover = folder.coverUrl || mediaMeta?.cover;
             const fileCount = mediaMeta?.count ?? folder.firestorePhotoCount ?? 0;
             const isConfirming = confirmTrashId === folder.id;
+            const expired = isFolderExpired(folder.expiresAt);
 
             return (
               <article
                 key={folder.id}
                 className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl overflow-hidden flex flex-col justify-between"
               >
-                {/* Automatic Cover */}
-                <div
+                {/* Automatic Cover (semantic button for keyboard accessibility) */}
+                <button
+                  type="button"
                   onClick={() => onOpenFolder(folder.id)}
-                  className="aspect-[16/9] bg-[#F3F4F6] dark:bg-[#18181C] relative overflow-hidden cursor-pointer group"
+                  className="aspect-[16/9] w-full bg-[#F3F4F6] dark:bg-[#18181C] relative overflow-hidden cursor-pointer group block text-left"
+                  aria-label={`Buka folder ${folder.name}`}
                 >
-                  {cover ? (
+                  {folder.coverTelegramFileId || coverItem?.telegramFileId || coverItem?.thumbTelegramFileId ? (
+                    <ProtectedImage
+                      photoId={coverItem?.id || folder.id}
+                      telegramFileId={coverItem?.telegramFileId || folder.coverTelegramFileId}
+                      thumbTelegramFileId={coverItem?.thumbTelegramFileId || folder.coverTelegramFileId}
+                      thumbMode
+                      alt={folder.name}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                    />
+                  ) : cover ? (
                     <img
                       src={cover}
                       alt={folder.name}
@@ -182,17 +202,36 @@ export function FoldersManagerView({
                       <span className="text-[11px]">Belum ada sampul media</span>
                     </div>
                   )}
-                </div>
+
+                  {folder.expiresAt && (
+                    <span
+                      className={`absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium backdrop-blur-xs ${
+                        expired
+                          ? 'bg-rose-900/80 text-rose-100'
+                          : 'bg-black/60 text-white'
+                      }`}
+                    >
+                      <CalendarClock className="w-3 h-3" />
+                      {expired
+                        ? 'Kedaluwarsa'
+                        : `s.d. ${new Date(folder.expiresAt).toLocaleDateString('id-ID', {
+                            day: 'numeric',
+                            month: 'short',
+                          })}`}
+                    </span>
+                  )}
+                </button>
 
                 <div className="p-5 flex-1 flex flex-col justify-between gap-4">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-3">
-                      <h3
+                      <button
+                        type="button"
                         onClick={() => onOpenFolder(folder.id)}
-                        className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] hover:underline cursor-pointer line-clamp-1"
+                        className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] hover:underline cursor-pointer line-clamp-1 text-left"
                       >
                         {folder.name}
-                      </h3>
+                      </button>
                       <StatusBadge status={folder.status} />
                     </div>
 
@@ -258,6 +297,15 @@ export function FoldersManagerView({
                       </button>
 
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenQrCode(folder)}
+                          className="p-2 rounded-lg text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#111827] dark:hover:text-[#F4F4F5] hover:bg-[#F8F9FA] dark:hover:bg-white/5 transition-colors cursor-pointer"
+                          title="QR Code berbagi"
+                          aria-label={`QR Code ${folder.name}`}
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onCopyShareLink(folder)}

@@ -7,6 +7,9 @@ import {
 } from '../data/mockWorkspace';
 import type {
   ActivityLog,
+  AnalyticsEventRecord,
+  AnalyticsRange,
+  AnalyticsSeriesPoint,
   AuthSession,
   Folder,
   FolderItem,
@@ -184,12 +187,21 @@ export function loadDemoWorkspaceState(): DemoWorkspaceState {
   }
 }
 
-export function saveDemoWorkspaceState(state: DemoWorkspaceState): void {
-  if (typeof window === 'undefined') return;
+export function saveDemoWorkspaceState(state: DemoWorkspaceState): { ok: boolean; error?: string } {
+  if (typeof window === 'undefined') return { ok: true };
   try {
     window.localStorage.setItem(DEMO_DATA_KEY, JSON.stringify(state));
-  } catch {
-    // ignore
+    return { ok: true };
+  } catch (err) {
+    const isQuota =
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+    return {
+      ok: false,
+      error: isQuota
+        ? 'Kuota penyimpanan lokal browser (5 MB) penuh. Gunakan akun Firebase + Telegram untuk unggahan penuh.'
+        : 'Gagal menyimpan perubahan workspace lokal.',
+    };
   }
 }
 
@@ -232,21 +244,24 @@ export function saveFirebaseOverlay(userId: string, state: FirebaseOverlayState)
 export function mapFolderItemToPrdFolder(
   item: FolderItem,
   metrics?: { visits: number; downloads: number },
-  deletedAt: string | null = null
+  deletedAtOverride?: string | null
 ): Folder {
-  const status: FolderStatus = item.isPublic ? 'public' : 'protected';
+  const status: FolderStatus = item.visibility ?? (item.isPublic ? 'public' : 'protected');
+  const resolvedDeletedAt =
+    deletedAtOverride !== undefined ? deletedAtOverride : item.deletedAt ?? null;
   return {
     id: item.id,
     name: item.name,
     slug: item.slug,
     description: item.description,
     status,
-    visits: metrics?.visits ?? Math.max(12, item.photoCount * 9),
-    downloads: metrics?.downloads ?? Math.max(0, item.photoCount * 3),
-    expiresAt: null,
+    // Use real recorded metrics (0 when none yet) instead of fabricated numbers
+    visits: metrics?.visits ?? 0,
+    downloads: metrics?.downloads ?? 0,
+    expiresAt: item.expiresAt ?? null,
     createdAt: item.createdAt,
-    updatedAt: item.createdAt,
-    deletedAt,
+    updatedAt: item.updatedAt || item.createdAt,
+    deletedAt: resolvedDeletedAt,
     ownerId: item.ownerId,
     ownerName: item.ownerName,
     coverTelegramFileId: item.coverTelegramFileId || item.coverPhotoId || undefined,
@@ -259,7 +274,7 @@ export function mapFolderItemToPrdFolder(
 export function mapPhotoItemToMediaItem(
   photo: PhotoItem,
   downloadsCount = 0,
-  deletedAt: string | null = null
+  deletedAtOverride?: string | null
 ): MediaItem {
   const previewUrl = photo.assetUrl
     ? photo.assetUrl
@@ -287,15 +302,103 @@ export function mapPhotoItemToMediaItem(
     sizeMb: Number(((photo.fileSize || 0) / (1024 * 1024)).toFixed(2)),
     downloads: downloadsCount,
     uploadedAt: photo.createdAt,
-    deletedAt,
+    deletedAt: deletedAtOverride !== undefined ? deletedAtOverride : photo.deletedAt ?? null,
     originalFilename: photo.originalFilename,
     originalFormat: photo.originalFormat,
     wasRaw: photo.wasRaw,
     telegramFileId: photo.telegramFileId,
     thumbTelegramFileId: photo.thumbTelegramFileId,
     exif: photo.exif,
+    tags: photo.tags,
     storageProvider: photo.storageProvider,
   };
+}
+
+export function buildRealAnalyticsSeries(
+  range: AnalyticsRange,
+  events: AnalyticsEventRecord[]
+): AnalyticsSeriesPoint[] {
+  const now = new Date();
+  const buckets = new Map<string, { label: string; visits: number; downloads: number }>();
+
+  const toDayKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const toMonthKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+  if (range === '7d') {
+    const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 86400000);
+      buckets.set(toDayKey(d), { label: dayNames[d.getDay()], visits: 0, downloads: 0 });
+    }
+    for (const ev of events) {
+      const k = toDayKey(new Date(ev.createdAt));
+      const b = buckets.get(k);
+      if (b) {
+        if (ev.type === 'visit') b.visits += ev.count;
+        else b.downloads += ev.count;
+      }
+    }
+  } else if (range === '30d') {
+    for (let i = 5; i >= 0; i--) {
+      const end = new Date(now.getTime() - i * 5 * 86400000);
+      const label = end.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+      buckets.set(`b_${i}`, { label, visits: 0, downloads: 0 });
+    }
+    for (const ev of events) {
+      const ageDays = Math.floor((now.getTime() - new Date(ev.createdAt).getTime()) / 86400000);
+      if (ageDays >= 0 && ageDays < 30) {
+        const idx = Math.floor(ageDays / 5);
+        const b = buckets.get(`b_${idx}`);
+        if (b) {
+          if (ev.type === 'visit') b.visits += ev.count;
+          else b.downloads += ev.count;
+        }
+      }
+    }
+  } else {
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const label = d.toLocaleDateString('id-ID', { month: 'short' });
+      buckets.set(toMonthKey(d), { label, visits: 0, downloads: 0 });
+    }
+    for (const ev of events) {
+      const k = toMonthKey(new Date(ev.createdAt));
+      const b = buckets.get(k);
+      if (b) {
+        if (ev.type === 'visit') b.visits += ev.count;
+        else b.downloads += ev.count;
+      }
+    }
+  }
+
+  return Array.from(buckets.values());
+}
+
+export function computePeriodDelta(
+  events: AnalyticsEventRecord[],
+  type: 'visit' | 'download',
+  days = 7
+): { current: number; previous: number; percentText: string | null } {
+  const nowMs = Date.now();
+  const windowMs = days * 86400000;
+  let current = 0;
+  let previous = 0;
+
+  for (const ev of events) {
+    if (ev.type !== type) continue;
+    const t = new Date(ev.createdAt).getTime();
+    const age = nowMs - t;
+    if (age >= 0 && age < windowMs) current += ev.count;
+    else if (age >= windowMs && age < windowMs * 2) previous += ev.count;
+  }
+
+  if (previous === 0) {
+    return { current, previous, percentText: current > 0 ? `+${current} dalam ${days} hari` : null };
+  }
+  const pct = (((current - previous) / previous) * 100).toFixed(1);
+  return { current, previous, percentText: `${Number(pct) >= 0 ? '+' : ''}${pct}% dibanding periode lalu` };
 }
 
 export function computeRemainingRetentionDays(
@@ -322,4 +425,10 @@ export function formatRelativeIndonesian(iso: string): string {
     month: 'short',
     year: 'numeric',
   });
+}
+
+export function isFolderExpired(expiresAt: string | null | undefined): boolean {
+  if (!expiresAt) return false;
+  const ts = new Date(expiresAt).getTime();
+  return Number.isFinite(ts) && ts < Date.now();
 }

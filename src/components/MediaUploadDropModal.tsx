@@ -88,15 +88,28 @@ export function MediaUploadDropModal({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      if (initialFolderId && folders.some((f) => f.id === initialFolderId)) {
-        setTargetFolderId(initialFolderId);
-      } else if (folders.length > 0 && !folders.some((f) => f.id === targetFolderId)) {
-        setTargetFolderId(folders[0].id);
-      }
-      setError(null);
+    if (!isOpen) return;
+    if (initialFolderId && folders.some((f) => f.id === initialFolderId)) {
+      setTargetFolderId(initialFolderId);
+    } else if (folders.length > 0) {
+      setTargetFolderId((prev) =>
+        prev && folders.some((f) => f.id === prev) ? prev : folders[0].id
+      );
     }
-  }, [isOpen, initialFolderId, folders, targetFolderId]);
+    setError(null);
+  }, [isOpen, initialFolderId, folders]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        setStaged([]);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, submitting, onClose]);
 
   if (!isOpen) return null;
 

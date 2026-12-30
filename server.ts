@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import multer from 'multer';
@@ -29,13 +30,22 @@ import {
 } from './server/telegram.ts';
 import { completeProgressJob, emitProgress, subscribeProgress } from './server/progress.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.set('trust proxy', true);
 app.use(express.json({ limit: '2mb' }));
 
+const UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'mightyshare-uploads');
+fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOAD_TMP_DIR),
+    filename: (_req, file, cb) => {
+      const safeExt = path.extname(file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+      cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${safeExt}`);
+    },
+  }),
   limits: {
     fileSize: 150 * 1024 * 1024, // 150 MB per RAW file
     files: 100,
@@ -103,7 +113,7 @@ function cleanDownloadFilename(originalFilename: string, title: string): string 
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  res.json({ ok: true, runtime: 'node' });
 });
 
 // Auth & system status
@@ -118,6 +128,7 @@ app.get('/api/auth/status', async (req, res) => {
       ? { id: authUser.userId, email: authUser.email, name: authUser.name }
       : null,
     unlockedFolderId: folderPayload ? folderPayload.folderId : null,
+    runtime: 'node',
     telegram,
   });
 });
@@ -690,7 +701,8 @@ app.post('/api/upload', requireUser, upload.array('photos', 100), async (req: Au
     const file = files[i];
     const origName = file.originalname || `foto_${i + 1}`;
     try {
-      const detectedRaw = detectRawFormat(file.buffer, origName);
+      const fileBuffer = file.path ? fs.readFileSync(file.path) : file.buffer;
+      const detectedRaw = detectRawFormat(fileBuffer, origName);
 
       emitProgress({
         jobId,
@@ -716,7 +728,7 @@ app.post('/api/upload', requireUser, upload.array('photos', 100), async (req: Au
           : 'Mengonversi ke JPG Kualitas 100% & mempertahankan EXIF...',
       });
 
-      const converted = await convertImageToFullQualityJpg(file.buffer, origName);
+      const converted = await convertImageToFullQualityJpg(fileBuffer, origName);
 
       emitProgress({
         jobId,
@@ -808,6 +820,14 @@ app.post('/api/upload', requireUser, upload.array('photos', 100), async (req: Au
         percent: 100,
         message: msg,
       });
+    } finally {
+      if (file.path && fs.existsSync(file.path)) {
+        try {
+          fs.unlinkSync(file.path);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     }
   }
 
@@ -926,9 +946,26 @@ app.get('/api/telegram/file/:fileId', async (req, res) => {
   const rawName = typeof req.query.name === 'string' ? req.query.name : 'photo.jpg';
   const downloadName = cleanDownloadFilename(rawName, 'photo');
 
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
   if (fileId.startsWith('local_')) {
     const safeId = fileId.slice(6).replace(/[^a-zA-Z0-9_-]/g, '');
-    const absLocal = resolveSafeStoragePath(path.join('storage', 'photos', `${safeId}.jpg`));
+    const localRel = path.join('storage', 'photos', `${safeId}.jpg`);
+    const mappedPhoto = db
+      .prepare('SELECT * FROM photos WHERE local_path = ? LIMIT 1')
+      .get(localRel) as unknown as PhotoRow | undefined;
+    if (mappedPhoto) {
+      const parentFolder = db
+        .prepare('SELECT * FROM folders WHERE id = ?')
+        .get(mappedPhoto.folder_id) as unknown as FolderRow | undefined;
+      const authUser = await getAuthenticatedUser(req);
+      if (!parentFolder || !canAccessFolderWithUser(req, parentFolder, authUser)) {
+        res.status(403).json({ error: 'Akses berkas ditolak. Folder terkunci.' });
+        return;
+      }
+    }
+
+    const absLocal = resolveSafeStoragePath(localRel);
     if (absLocal && fs.existsSync(absLocal)) {
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader(
@@ -948,6 +985,21 @@ app.get('/api/telegram/file/:fileId', async (req, res) => {
     }
     res.status(404).json({ error: 'Berkas lokal tidak ditemukan.' });
     return;
+  }
+
+  // Enforce SQLite folder isolation if this telegramFileId is tracked in local SQLite
+  const trackedPhoto = db
+    .prepare('SELECT * FROM photos WHERE telegram_file_id = ? LIMIT 1')
+    .get(fileId) as unknown as PhotoRow | undefined;
+  if (trackedPhoto) {
+    const parentFolder = db
+      .prepare('SELECT * FROM folders WHERE id = ?')
+      .get(trackedPhoto.folder_id) as unknown as FolderRow | undefined;
+    const authUser = await getAuthenticatedUser(req);
+    if (!parentFolder || !canAccessFolderWithUser(req, parentFolder, authUser)) {
+      res.status(403).json({ error: 'Akses berkas ditolak. Masukkan PIN folder terlebih dahulu.' });
+      return;
+    }
   }
 
   try {
@@ -1004,7 +1056,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`LensaArsip server running on http://0.0.0.0:${PORT}`);
+    console.log(`Mighty Share Workspace server running on http://0.0.0.0:${PORT}`);
   });
 }
 

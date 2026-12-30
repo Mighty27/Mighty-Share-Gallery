@@ -12,10 +12,20 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { ExifSummary, FolderItem, PhotoItem } from '../types';
+import type {
+  ActivityLog,
+  AnalyticsEventRecord,
+  ExifSummary,
+  FolderItem,
+  FolderStatus,
+  PhotoItem,
+  ProofingSelection,
+  WorkspaceSettings,
+} from '../types';
 
 function randomHex(length: number): string {
   const bytes = new Uint8Array(Math.ceil(length / 2));
@@ -44,6 +54,10 @@ function timestampToIso(val: unknown): string {
   }
   if (typeof val === 'string') return val;
   return new Date().toISOString();
+}
+
+function nullableString(val: unknown): string | null {
+  return typeof val === 'string' && val.trim().length > 0 ? val : null;
 }
 
 export async function hashFolderPin(folderId: string, pin: string): Promise<string> {
@@ -163,6 +177,13 @@ export const SHOWCASE_PHOTOS: PhotoItem[] = [
 
 function mapFolderDoc(data: Record<string, unknown>, currentUserId?: string | null): FolderItem {
   const isPublic = Boolean(data.isPublic);
+  const rawVis = data.visibility;
+  const visibility: FolderStatus =
+    rawVis === 'public' || rawVis === 'protected' || rawVis === 'private'
+      ? rawVis
+      : isPublic
+      ? 'public'
+      : 'protected';
   const ownerId = typeof data.ownerId === 'string' ? data.ownerId : '';
   const isOwner = Boolean(currentUserId && ownerId === currentUserId);
   const coverTelegramFileId =
@@ -174,6 +195,7 @@ function mapFolderDoc(data: Record<string, unknown>, currentUserId?: string | nu
     name: String(data.name || ''),
     description: typeof data.description === 'string' ? data.description : '',
     isPublic,
+    visibility,
     unlocked: isPublic || isOwner,
     isOwner,
     ownerId,
@@ -183,7 +205,10 @@ function mapFolderDoc(data: Record<string, unknown>, currentUserId?: string | nu
     rawCount: typeof data.rawCount === 'number' ? data.rawCount : 0,
     coverPhotoId: coverTelegramFileId || null,
     coverTelegramFileId: coverTelegramFileId || undefined,
+    expiresAt: nullableString(data.expiresAt),
+    deletedAt: nullableString(data.deletedAt),
     createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt ?? data.createdAt),
   };
 }
 
@@ -191,6 +216,9 @@ function mapPhotoDoc(data: Record<string, unknown>): PhotoItem {
   const telegramFileId = typeof data.telegramFileId === 'string' ? data.telegramFileId : '';
   const thumbTelegramFileId =
     typeof data.thumbTelegramFileId === 'string' ? data.thumbTelegramFileId : '';
+  const tags = Array.isArray(data.tags)
+    ? data.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 20)
+    : undefined;
   return {
     id: String(data.id || ''),
     folderId: String(data.folderId || ''),
@@ -207,6 +235,8 @@ function mapPhotoDoc(data: Record<string, unknown>): PhotoItem {
     thumbTelegramFileId: thumbTelegramFileId || undefined,
     metadataPreserved: Boolean(data.metadataPreserved),
     exif: (data.exif && typeof data.exif === 'object' ? data.exif : {}) as ExifSummary,
+    tags,
+    deletedAt: nullableString(data.deletedAt),
     createdAt: timestampToIso(data.createdAt),
   };
 }
@@ -218,7 +248,9 @@ export async function listDiscoverableFolders(
   try {
     const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => mapFolderDoc(d.data(), currentUserId));
+    const list = snap.docs
+      .map((d) => mapFolderDoc(d.data(), currentUserId))
+      .filter((f) => !f.deletedAt);
     return list.sort((a, b) => Number(b.isPublic) - Number(a.isPublic));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
@@ -231,7 +263,7 @@ export async function listMyFolders(currentUserId: string): Promise<FolderItem[]
     const q = query(
       collection(db, path),
       where('ownerId', '==', currentUserId),
-      limit(50)
+      limit(100)
     );
     const snap = await getDocs(q);
     const list = snap.docs.map((d) => mapFolderDoc(d.data(), currentUserId));
@@ -260,16 +292,29 @@ export async function createFolderRecord(params: {
   name: string;
   description: string;
   isPublic: boolean;
+  visibility?: FolderStatus;
   pin: string;
   ownerId: string;
   ownerName: string;
+  expiresAt?: string | null;
 }): Promise<FolderItem> {
   const folderId = `fld_${randomHex(12)}`;
   const slug = slugifyName(params.name);
   const name = params.name.trim().slice(0, 80);
   const description = params.description.trim().slice(0, 300);
   const ownerName = (params.ownerName.trim() || 'Fotografer').slice(0, 80);
-  const galleryKey = params.isPublic ? 'public' : await hashFolderPin(folderId, params.pin);
+  const visibility: FolderStatus =
+    params.visibility ?? (params.isPublic ? 'public' : 'protected');
+  const isPublic = visibility === 'public';
+
+  if (visibility === 'protected' && params.pin.trim().length < 4) {
+    throw new Error('Kata sandi folder wajib diisi minimal 4 karakter.');
+  }
+
+  const effectiveSecret =
+    visibility === 'private' ? `priv_${randomHex(16)}` : params.pin.trim();
+  const galleryKey = isPublic ? 'public' : await hashFolderPin(folderId, effectiveSecret);
+  const expiresAt = params.expiresAt || null;
 
   const folderPath = `folders/${folderId}`;
   try {
@@ -278,13 +323,16 @@ export async function createFolderRecord(params: {
       slug,
       name,
       description,
-      isPublic: params.isPublic,
+      isPublic,
+      visibility,
       ownerId: params.ownerId,
       ownerName,
       photoCount: 0,
       totalBytes: 0,
       rawCount: 0,
       coverTelegramFileId: '',
+      expiresAt,
+      deletedAt: null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -304,7 +352,7 @@ export async function createFolderRecord(params: {
     handleFirestoreError(err, OperationType.CREATE, metaPath);
   }
 
-  if (!params.isPublic) {
+  if (!isPublic) {
     const pinPath = `folders/${folderId}/pins/${galleryKey}`;
     try {
       await setDoc(doc(db, 'folders', folderId, 'pins', galleryKey), {
@@ -317,12 +365,14 @@ export async function createFolderRecord(params: {
     }
   }
 
+  const nowIso = new Date().toISOString();
   return {
     id: folderId,
     slug,
     name,
     description,
-    isPublic: params.isPublic,
+    isPublic,
+    visibility,
     unlocked: true,
     isOwner: true,
     ownerId: params.ownerId,
@@ -331,7 +381,10 @@ export async function createFolderRecord(params: {
     totalBytes: 0,
     rawCount: 0,
     coverPhotoId: null,
-    createdAt: new Date().toISOString(),
+    expiresAt,
+    deletedAt: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 }
 
@@ -352,19 +405,28 @@ export async function updateFolderRecord(params: {
   name: string;
   description: string;
   isPublic: boolean;
+  visibility?: FolderStatus;
   pin: string;
   ownerId: string;
+  expiresAt?: string | null;
 }): Promise<void> {
   const { folder } = params;
   const oldKey = await getOwnerGalleryKey(folder.id);
+  const visibility: FolderStatus =
+    params.visibility ?? (params.isPublic ? 'public' : 'protected');
+  const isPublic = visibility === 'public';
 
   let newKey = oldKey;
-  if (params.isPublic) {
+  if (isPublic) {
     newKey = 'public';
+  } else if (visibility === 'private') {
+    if (oldKey === 'public' || folder.visibility !== 'private') {
+      newKey = await hashFolderPin(folder.id, `priv_${randomHex(16)}`);
+    }
   } else if (params.pin.trim().length > 0) {
     newKey = await hashFolderPin(folder.id, params.pin.trim());
-  } else if (oldKey === 'public') {
-    throw new Error('Masukkan kode PIN untuk mengunci folder privat.');
+  } else if (oldKey === 'public' || folder.visibility === 'private') {
+    throw new Error('Masukkan kata sandi baru (min. 4 karakter) untuk mengunci folder.');
   }
 
   if (newKey !== oldKey) {
@@ -384,23 +446,32 @@ export async function updateFolderRecord(params: {
     const oldColPath = `folders/${folder.id}/galleries/${oldKey}/photos`;
     let existingPhotosSnap;
     try {
-      existingPhotosSnap = await getDocs(query(collection(db, oldColPath), limit(500)));
+      existingPhotosSnap = await getDocs(collection(db, oldColPath));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, oldColPath);
     }
 
-    for (const photoDoc of existingPhotosSnap.docs) {
-      const pData = photoDoc.data();
-      const targetPath = `folders/${folder.id}/galleries/${newKey}/photos/${photoDoc.id}`;
-      try {
-        await setDoc(doc(db, targetPath), {
+    // Move photos atomically in chunks of 200 pairs (400 writes <= 500 Firestore batch limit)
+    const docs = existingPhotosSnap.docs;
+    const CHUNK = 200;
+    for (let i = 0; i < docs.length; i += CHUNK) {
+      const slice = docs.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const photoDoc of slice) {
+        const pData = photoDoc.data();
+        const targetRef = doc(db, `folders/${folder.id}/galleries/${newKey}/photos/${photoDoc.id}`);
+        batch.set(targetRef, {
           ...pData,
           ownerId: params.ownerId,
-          createdAt: serverTimestamp(),
+          // Preserve original createdAt so gallery ordering stays intact
+          createdAt: pData.createdAt ?? serverTimestamp(),
         });
-        await deleteDoc(doc(db, oldColPath, photoDoc.id));
+        batch.delete(photoDoc.ref);
+      }
+      try {
+        await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, targetPath);
+        handleFirestoreError(err, OperationType.WRITE, oldColPath);
       }
     }
 
@@ -431,12 +502,66 @@ export async function updateFolderRecord(params: {
     await updateDoc(doc(db, 'folders', folder.id), {
       name: params.name.trim().slice(0, 80),
       description: params.description.trim().slice(0, 300),
-      isPublic: params.isPublic,
-      ...(params.isPublic ? {} : { coverTelegramFileId: '' }),
+      isPublic,
+      visibility,
+      expiresAt: params.expiresAt === undefined ? folder.expiresAt ?? null : params.expiresAt,
+      ...(isPublic ? {} : { coverTelegramFileId: '' }),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, folderPath);
+  }
+}
+
+export async function softDeleteFolderRecord(folderId: string): Promise<string> {
+  const deletedAt = new Date().toISOString();
+  const folderPath = `folders/${folderId}`;
+  try {
+    await updateDoc(doc(db, 'folders', folderId), {
+      deletedAt,
+      updatedAt: serverTimestamp(),
+    });
+    return deletedAt;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, folderPath);
+  }
+}
+
+export async function restoreFolderRecord(folderId: string): Promise<void> {
+  const folderPath = `folders/${folderId}`;
+  try {
+    await updateDoc(doc(db, 'folders', folderId), {
+      deletedAt: null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, folderPath);
+  }
+}
+
+export async function setFolderCoverPhoto(folderId: string, photo: PhotoItem): Promise<void> {
+  const folderPath = `folders/${folderId}`;
+  const coverId = (photo.thumbTelegramFileId || photo.telegramFileId || '').slice(0, 300);
+  try {
+    await updateDoc(doc(db, 'folders', folderId), {
+      coverTelegramFileId: coverId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, folderPath);
+  }
+}
+
+async function deleteCollectionInBatches(colPath: string): Promise<void> {
+  while (true) {
+    const snap = await getDocs(query(collection(db, colPath), limit(400)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+    if (snap.size < 400) break;
   }
 }
 
@@ -445,12 +570,21 @@ export async function deleteFolderRecord(folderId: string): Promise<void> {
   const photosCol = `folders/${folderId}/galleries/${galleryKey}/photos`;
 
   try {
-    const snap = await getDocs(query(collection(db, photosCol), limit(500)));
-    for (const d of snap.docs) {
-      await deleteDoc(doc(db, photosCol, d.id));
-    }
+    await deleteCollectionInBatches(photosCol);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, photosCol);
+  }
+
+  // Clean up analytics events & proofing selections best-effort
+  try {
+    await deleteCollectionInBatches(`folders/${folderId}/analyticsEvents`);
+  } catch {
+    // ignore
+  }
+  try {
+    await deleteCollectionInBatches(`folders/${folderId}/proofing`);
+  } catch {
+    // ignore
   }
 
   if (galleryKey !== 'public') {
@@ -494,7 +628,7 @@ export async function listFolderPhotos(
 ): Promise<PhotoItem[]> {
   const path = `folders/${folderId}/galleries/${galleryKey}/photos`;
   try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(300));
     const snap = await getDocs(q);
     return snap.docs.map((d) => mapPhotoDoc(d.data()));
   } catch (err) {
@@ -515,13 +649,16 @@ export async function listPublicPhotos(): Promise<PhotoItem[]> {
 
   const collected: PhotoItem[] = [];
   for (const folderDoc of publicFoldersSnap.docs) {
+    const data = folderDoc.data() as Record<string, unknown>;
+    if (data.deletedAt) continue;
     const photosPath = `folders/${folderDoc.id}/galleries/public/photos`;
     try {
       const pSnap = await getDocs(
         query(collection(db, photosPath), orderBy('createdAt', 'desc'), limit(100))
       );
       for (const p of pSnap.docs) {
-        collected.push(mapPhotoDoc(p.data()));
+        const mapped = mapPhotoDoc(p.data());
+        if (!mapped.deletedAt) collected.push(mapped);
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, photosPath);
@@ -572,11 +709,16 @@ export async function addPhotoToFolder(params: {
   thumbTelegramFileId?: string;
   metadataPreserved: boolean;
   exif: ExifSummary;
+  tags?: string[];
 }): Promise<PhotoItem> {
   const photoId = `pho_${randomHex(12)}`;
   const photoPath = `folders/${params.folder.id}/galleries/${params.galleryKey}/photos/${photoId}`;
   const cleanExif = sanitizeExifForFirestore(params.exif);
   const cleanThumbId = params.thumbTelegramFileId?.trim().slice(0, 300) || '';
+  const cleanTags = (params.tags || [])
+    .map((t) => t.trim().slice(0, 32))
+    .filter(Boolean)
+    .slice(0, 20);
 
   try {
     await setDoc(doc(db, photoPath), {
@@ -593,6 +735,8 @@ export async function addPhotoToFolder(params: {
       storageProvider: 'telegram',
       telegramFileId: params.telegramFileId.slice(0, 300),
       ...(cleanThumbId ? { thumbTelegramFileId: cleanThumbId } : {}),
+      ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
+      deletedAt: null,
       metadataPreserved: params.metadataPreserved,
       exif: cleanExif,
       createdAt: serverTimestamp(),
@@ -630,10 +774,122 @@ export async function addPhotoToFolder(params: {
     storageProvider: 'telegram',
     telegramFileId: params.telegramFileId,
     ...(cleanThumbId ? { thumbTelegramFileId: cleanThumbId } : {}),
+    ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
+    deletedAt: null,
     metadataPreserved: params.metadataPreserved,
     exif: cleanExif as ExifSummary,
     createdAt: new Date().toISOString(),
   };
+}
+
+export async function updatePhotoMetadata(params: {
+  folderId: string;
+  galleryKey: string;
+  photoId: string;
+  title?: string;
+  tags?: string[];
+  deletedAt?: string | null;
+}): Promise<void> {
+  const photoPath = `folders/${params.folderId}/galleries/${params.galleryKey}/photos/${params.photoId}`;
+  const patch: Record<string, unknown> = {};
+  if (params.title !== undefined) {
+    const clean = params.title.trim().slice(0, 160);
+    if (clean.length > 0) patch.title = clean;
+  }
+  if (params.tags !== undefined) {
+    patch.tags = params.tags
+      .map((t) => t.trim().slice(0, 32))
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+  if (params.deletedAt !== undefined) {
+    patch.deletedAt = params.deletedAt;
+  }
+  if (Object.keys(patch).length === 0) return;
+
+  try {
+    await updateDoc(doc(db, photoPath), patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, photoPath);
+  }
+}
+
+export async function softDeletePhotoRecord(params: {
+  folderId: string;
+  galleryKey: string;
+  photoId: string;
+}): Promise<string> {
+  const deletedAt = new Date().toISOString();
+  await updatePhotoMetadata({ ...params, deletedAt });
+  return deletedAt;
+}
+
+export async function restorePhotoRecord(params: {
+  folderId: string;
+  galleryKey: string;
+  photoId: string;
+}): Promise<void> {
+  await updatePhotoMetadata({ ...params, deletedAt: null });
+}
+
+export async function movePhotoBetweenFolders(params: {
+  oldFolder: FolderItem;
+  oldGalleryKey: string;
+  newFolder: FolderItem;
+  newGalleryKey: string;
+  photo: PhotoItem;
+  ownerId: string;
+}): Promise<void> {
+  const { oldFolder, oldGalleryKey, newFolder, newGalleryKey, photo, ownerId } = params;
+  const oldRef = doc(db, `folders/${oldFolder.id}/galleries/${oldGalleryKey}/photos/${photo.id}`);
+  const newRef = doc(db, `folders/${newFolder.id}/galleries/${newGalleryKey}/photos/${photo.id}`);
+
+  const oldSnap = await getDoc(oldRef);
+  if (!oldSnap.exists()) {
+    throw new Error('Dokumen foto asal tidak ditemukan.');
+  }
+  const sourceData = oldSnap.data();
+
+  const batch = writeBatch(db);
+  batch.set(newRef, {
+    ...sourceData,
+    folderId: newFolder.id,
+    ownerId,
+    // Keep original id & createdAt intact
+    id: photo.id,
+    createdAt: sourceData.createdAt ?? serverTimestamp(),
+  });
+  batch.delete(oldRef);
+
+  const oldFolderRef = doc(db, 'folders', oldFolder.id);
+  const newFolderRef = doc(db, 'folders', newFolder.id);
+  const isCover =
+    Boolean(oldFolder.coverTelegramFileId) &&
+    (oldFolder.coverTelegramFileId === photo.telegramFileId ||
+      oldFolder.coverTelegramFileId === photo.thumbTelegramFileId);
+
+  batch.update(oldFolderRef, {
+    photoCount: increment(-1),
+    totalBytes: increment(-Math.max(0, Math.round(photo.fileSize))),
+    rawCount: increment(photo.wasRaw ? -1 : 0),
+    ...(isCover ? { coverTelegramFileId: '' } : {}),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(newFolderRef, {
+    photoCount: increment(1),
+    totalBytes: increment(Math.max(0, Math.round(photo.fileSize))),
+    rawCount: increment(photo.wasRaw ? 1 : 0),
+    ...(newFolder.isPublic && !newFolder.coverTelegramFileId
+      ? { coverTelegramFileId: (photo.thumbTelegramFileId || photo.telegramFileId || '').slice(0, 300) }
+      : {}),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `folders/${newFolder.id}/galleries/${newGalleryKey}/photos/${photo.id}`);
+  }
 }
 
 export async function deletePhotoFromFolder(params: {
@@ -643,25 +899,248 @@ export async function deletePhotoFromFolder(params: {
 }): Promise<void> {
   const { folder, galleryKey, photo } = params;
   const photoPath = `folders/${folder.id}/galleries/${galleryKey}/photos/${photo.id}`;
+  const folderPath = `folders/${folder.id}`;
+
+  const isCover =
+    Boolean(folder.coverTelegramFileId) &&
+    (folder.coverTelegramFileId === photo.telegramFileId ||
+      folder.coverTelegramFileId === photo.thumbTelegramFileId);
+
   try {
-    await deleteDoc(doc(db, photoPath));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, photoPath));
+    batch.update(doc(db, folderPath), {
+      photoCount: increment(-1),
+      totalBytes: increment(-Math.max(0, Math.round(photo.fileSize))),
+      rawCount: increment(photo.wasRaw ? -1 : 0),
+      ...(isCover ? { coverTelegramFileId: '' } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, photoPath);
   }
+}
 
-  const folderPath = `folders/${folder.id}`;
+// --- Real Cloud Analytics Events ---
+
+export async function recordAnalyticsEvent(params: {
+  folderId: string;
+  type: 'visit' | 'download';
+  photoId?: string;
+  count?: number;
+}): Promise<void> {
+  const eventId = `evt_${randomHex(10)}`;
+  const count = Math.min(100, Math.max(1, Math.round(params.count ?? 1)));
   try {
-    await updateDoc(doc(db, folderPath), {
-      photoCount: Math.max(0, folder.photoCount - 1),
-      totalBytes: Math.max(0, (folder.totalBytes || 0) - photo.fileSize),
-      rawCount: Math.max(0, (folder.rawCount || 0) - (photo.wasRaw ? 1 : 0)),
-      coverTelegramFileId:
-        folder.coverTelegramFileId === photo.telegramFileId
-          ? ''
-          : folder.coverTelegramFileId || '',
-      updatedAt: serverTimestamp(),
+    await setDoc(doc(db, 'folders', params.folderId, 'analyticsEvents', eventId), {
+      id: eventId,
+      folderId: params.folderId,
+      type: params.type,
+      ...(params.photoId ? { photoId: params.photoId } : {}),
+      count,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal so visitor UX is never blocked
+  }
+}
+
+export async function listFolderAnalyticsEvents(
+  folderId: string
+): Promise<AnalyticsEventRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'folders', folderId, 'analyticsEvents'),
+      orderBy('createdAt', 'desc'),
+      limit(500)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: String(data.id || d.id),
+        folderId: String(data.folderId || folderId),
+        type: data.type === 'download' ? 'download' : 'visit',
+        photoId: typeof data.photoId === 'string' ? data.photoId : undefined,
+        count: typeof data.count === 'number' ? data.count : 1,
+        createdAt: timestampToIso(data.createdAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+// --- Client Proofing (Favorite Photo Selections) ---
+
+export async function submitProofingSelection(params: {
+  folderId: string;
+  clientName: string;
+  note: string;
+  photoIds: string[];
+  photoTitles: string[];
+}): Promise<ProofingSelection> {
+  const id = `prf_${randomHex(10)}`;
+  const clientName = params.clientName.trim().slice(0, 80) || 'Klien';
+  const note = params.note.trim().slice(0, 400);
+  const photoIds = params.photoIds.slice(0, 200);
+  const photoTitles = params.photoTitles.slice(0, 200);
+
+  const path = `folders/${params.folderId}/proofing/${id}`;
+  try {
+    await setDoc(doc(db, path), {
+      id,
+      folderId: params.folderId,
+      clientName,
+      note,
+      photoIds,
+      photoTitles,
+      createdAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, folderPath);
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  return {
+    id,
+    folderId: params.folderId,
+    clientName,
+    note,
+    photoIds,
+    photoTitles,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function listFolderProofingSelections(
+  folderId: string
+): Promise<ProofingSelection[]> {
+  try {
+    const q = query(
+      collection(db, 'folders', folderId, 'proofing'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: String(data.id || d.id),
+        folderId: String(data.folderId || folderId),
+        clientName: String(data.clientName || 'Klien'),
+        note: String(data.note || ''),
+        photoIds: Array.isArray(data.photoIds) ? (data.photoIds as string[]) : [],
+        photoTitles: Array.isArray(data.photoTitles) ? (data.photoTitles as string[]) : [],
+        createdAt: timestampToIso(data.createdAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteProofingSelection(folderId: string, selectionId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'folders', folderId, 'proofing', selectionId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `folders/${folderId}/proofing/${selectionId}`);
+  }
+}
+
+// --- Cloud Workspace Settings & Activity Logs ---
+
+export async function loadCloudWorkspaceSettings(
+  userId: string
+): Promise<Partial<WorkspaceSettings> | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', userId, 'meta', 'settings'));
+    if (!snap.exists()) return null;
+    const d = snap.data() as Record<string, unknown>;
+    return {
+      workspaceName: typeof d.workspaceName === 'string' ? d.workspaceName : undefined,
+      shareDomain: typeof d.shareDomain === 'string' ? d.shareDomain : undefined,
+      allowOriginalDownload:
+        typeof d.allowOriginalDownload === 'boolean' ? d.allowOriginalDownload : undefined,
+      autoWatermark: typeof d.autoWatermark === 'boolean' ? d.autoWatermark : undefined,
+      allowClientProofing:
+        typeof d.allowClientProofing === 'boolean' ? d.allowClientProofing : undefined,
+      defaultExpiryDays:
+        d.defaultExpiryDays === 0 || d.defaultExpiryDays === 7 || d.defaultExpiryDays === 30
+          ? d.defaultExpiryDays
+          : undefined,
+      trashRetentionDays:
+        d.trashRetentionDays === 7 ||
+        d.trashRetentionDays === 14 ||
+        d.trashRetentionDays === 30 ||
+        d.trashRetentionDays === 60
+          ? d.trashRetentionDays
+          : undefined,
+      storageLimitMb: typeof d.storageLimitMb === 'number' ? d.storageLimitMb : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudWorkspaceSettings(
+  userId: string,
+  settings: WorkspaceSettings
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'users', userId, 'meta', 'settings'), {
+      workspaceName: settings.workspaceName.trim().slice(0, 100) || 'Mighty Share Workspace',
+      shareDomain: settings.shareDomain.trim().slice(0, 160),
+      allowOriginalDownload: Boolean(settings.allowOriginalDownload),
+      autoWatermark: Boolean(settings.autoWatermark),
+      allowClientProofing: Boolean(settings.allowClientProofing ?? true),
+      defaultExpiryDays: settings.defaultExpiryDays,
+      trashRetentionDays: settings.trashRetentionDays,
+      storageLimitMb: Math.min(1048576, Math.max(100, Math.round(settings.storageLimitMb || 5120))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal fallback to localStorage
+  }
+}
+
+export async function appendCloudActivity(
+  userId: string,
+  activity: Omit<ActivityLog, 'id' | 'createdAt'>
+): Promise<void> {
+  const id = `act_${randomHex(10)}`;
+  try {
+    await setDoc(doc(db, 'users', userId, 'activities', id), {
+      id,
+      type: activity.type,
+      message: activity.message.slice(0, 240),
+      ...(activity.folderId ? { folderId: activity.folderId } : {}),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore non-critical activity write errors
+  }
+}
+
+export async function listCloudActivities(userId: string): Promise<ActivityLog[]> {
+  try {
+    const q = query(
+      collection(db, 'users', userId, 'activities'),
+      orderBy('createdAt', 'desc'),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: String(data.id || d.id),
+        type: String(data.type || 'folder_update') as ActivityLog['type'],
+        message: String(data.message || ''),
+        folderId: typeof data.folderId === 'string' ? data.folderId : undefined,
+        createdAt: timestampToIso(data.createdAt),
+      };
+    });
+  } catch {
+    return [];
   }
 }

@@ -194,6 +194,38 @@ export async function storeConvertedPhoto(
   };
 }
 
+const MAX_CACHE_FILES = 250;
+
+function pruneDiskCache(): void {
+  try {
+    const entries = fs
+      .readdirSync(CACHE_DIR)
+      .map((name) => {
+        const full = path.join(CACHE_DIR, name);
+        try {
+          const stat = fs.statSync(full);
+          return { full, mtimeMs: stat.mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+      .filter((x): x is { full: string; mtimeMs: number } => x !== null)
+      .sort((a, b) => a.mtimeMs - b.mtimeMs);
+
+    if (entries.length <= MAX_CACHE_FILES) return;
+    const toRemove = entries.slice(0, entries.length - MAX_CACHE_FILES);
+    for (const item of toRemove) {
+      try {
+        fs.unlinkSync(item.full);
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
   if (!botToken) {
@@ -208,7 +240,8 @@ export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
   }
 
   const metaResp = await fetch(
-    `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+    `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`,
+    { signal: AbortSignal.timeout(10000) }
   );
   const metaJson = (await metaResp.json()) as {
     ok: boolean;
@@ -221,7 +254,7 @@ export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
   }
 
   const fileUrl = `https://api.telegram.org/file/bot${botToken}/${metaJson.result.file_path}`;
-  const binResp = await fetch(fileUrl);
+  const binResp = await fetch(fileUrl, { signal: AbortSignal.timeout(25000) });
   if (!binResp.ok) {
     throw new Error('Gagal mengunduh biner gambar dari Telegram.');
   }
@@ -232,6 +265,7 @@ export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
   if (cacheAbs) {
     try {
       fs.writeFileSync(cacheAbs, buf);
+      pruneDiskCache();
     } catch {
       // Cache write failure is non-fatal
     }
@@ -253,6 +287,7 @@ export async function fetchTelegramThumbnail(fileId: string): Promise<Buffer> {
   if (thumbAbs) {
     try {
       fs.writeFileSync(thumbAbs, thumbBuf);
+      pruneDiskCache();
     } catch {
       // Cache write failure is non-fatal
     }
@@ -270,7 +305,9 @@ export async function getTelegramBotStatus(): Promise<{
   }
   const botToken = process.env.TELEGRAM_BOT_TOKEN!.trim();
   try {
-    const resp = await fetch(`https://api.telegram.org/bot${botToken}/getMe`);
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/getMe`, {
+      signal: AbortSignal.timeout(8000),
+    });
     const data = (await resp.json()) as {
       ok: boolean;
       result?: { username?: string };

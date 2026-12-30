@@ -37,6 +37,8 @@ export interface PhotoItem {
   assetUrl?: string;
   metadataPreserved: boolean;
   exif: ExifSummary;
+  tags?: string[];
+  deletedAt?: string | null;
   createdAt: string;
 }
 
@@ -46,6 +48,7 @@ export interface FolderItem {
   name: string;
   description: string;
   isPublic: boolean;
+  visibility?: FolderStatus;
   unlocked: boolean;
   isOwner?: boolean;
   ownerId?: string;
@@ -56,13 +59,17 @@ export interface FolderItem {
   coverPhotoId: string | null;
   coverTelegramFileId?: string;
   coverAssetUrl?: string;
+  expiresAt?: string | null;
+  deletedAt?: string | null;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AuthStatus {
   role: 'user' | 'folder' | null;
   user: UserAccount | null;
   unlockedFolderId: string | null;
+  runtime?: 'node' | 'netlify';
   telegram: {
     configured: boolean;
     botUsername: string | null;
@@ -89,6 +96,7 @@ export type DashboardModule =
   | 'dashboard'
   | 'folders'
   | 'media'
+  | 'converter'
   | 'analytics'
   | 'trash'
   | 'settings';
@@ -148,6 +156,7 @@ export interface MediaItem {
   telegramFileId?: string;
   thumbTelegramFileId?: string;
   exif?: ExifSummary;
+  tags?: string[];
   storageProvider?: string;
 }
 
@@ -155,6 +164,25 @@ export interface AnalyticsSeriesPoint {
   label: string;
   downloads: number;
   visits: number;
+}
+
+export interface AnalyticsEventRecord {
+  id: string;
+  folderId: string;
+  type: 'visit' | 'download';
+  photoId?: string;
+  count: number;
+  createdAt: string;
+}
+
+export interface ProofingSelection {
+  id: string;
+  folderId: string;
+  clientName: string;
+  note: string;
+  photoIds: string[];
+  photoTitles: string[];
+  createdAt: string;
 }
 
 export interface ActivityLog {
@@ -167,7 +195,8 @@ export interface ActivityLog {
     | 'folder_update'
     | 'trash_move'
     | 'trash_restore'
-    | 'trash_purge';
+    | 'trash_purge'
+    | 'proofing';
   message: string;
   folderId?: string;
   createdAt: string;
@@ -181,6 +210,7 @@ export interface WorkspaceSettings {
   defaultExpiryDays: 0 | 7 | 30;
   trashRetentionDays: 7 | 14 | 30 | 60;
   storageLimitMb: number;
+  allowClientProofing?: boolean;
 }
 
 export function formatBytes(bytes: number): string {

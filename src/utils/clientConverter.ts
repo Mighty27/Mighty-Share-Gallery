@@ -316,16 +316,31 @@ async function createThumbnailBlob(
   }
 }
 
-function isRunningOnNetlifyHost(): boolean {
+let cachedRuntime: 'node' | 'netlify' | null = null;
+
+export function setDetectedServerRuntime(runtime: 'node' | 'netlify' | undefined): void {
+  if (runtime === 'node' || runtime === 'netlify') {
+    cachedRuntime = runtime;
+  }
+}
+
+function isRunningOnServerlessHost(): boolean {
+  if (cachedRuntime === 'netlify') return true;
+  if (cachedRuntime === 'node') return false;
   if (typeof window === 'undefined') return false;
-  return window.location.hostname.endsWith('.netlify.app');
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+    return false;
+  }
+  // Safe default for deployed custom domains & *.netlify.app when runtime isn't probed yet
+  return true;
 }
 
 export async function convertFileToFullQualityJpg(
   file: File,
   maxTargetBytes?: number
 ): Promise<ClientConvertedImage> {
-  const onNetlify = isRunningOnNetlifyHost();
+  const onNetlify = isRunningOnServerlessHost();
   const effectiveMaxBytes = maxTargetBytes ?? (onNetlify ? 3.8 * 1024 * 1024 : 18 * 1024 * 1024);
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   const wasRaw = RAW_EXT_SET.has(ext);

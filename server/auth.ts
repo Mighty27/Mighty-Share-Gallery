@@ -148,14 +148,6 @@ export async function getAuthenticatedUser(req: Request): Promise<AuthUser | nul
       emailVerified: Boolean(decoded.email_verified),
     };
 
-    if (user.emailVerified && user.email) {
-      db.prepare(`
-        UPDATE folders
-        SET owner_id = ?
-        WHERE owner_email = ? AND (owner_id IS NULL OR owner_id != ?) AND owner_id LIKE 'usr_%'
-      `).run(user.userId, user.email, user.userId);
-    }
-
     return user;
   } catch {
     return null;

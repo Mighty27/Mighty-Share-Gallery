@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  FileImage,
   FolderKanban,
   FolderOpen,
   Images,
@@ -50,6 +51,7 @@ export function Sidebar({
     { id: 'dashboard', label: 'Ringkasan', icon: LayoutDashboard },
     { id: 'folders', label: 'Manajemen Folder', icon: FolderOpen, count: activeFolderCount },
     { id: 'media', label: 'Galeri Media', icon: Images, count: activeMediaCount },
+    { id: 'converter', label: 'Konverter RAW', icon: FileImage },
   ];
 
   const systemNav: {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   FolderOpen,
@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { computeRemainingRetentionDays } from '../services/workspaceService';
 import type { Folder, MediaItem } from '../types';
+import { ProtectedImage } from './ProtectedImage';
 
 type TrashFilterType = 'all' | 'media' | 'folder';
 
@@ -41,6 +42,17 @@ export function TrashView({
   const [inlineConfirmId, setInlineConfirmId] = useState<string | null>(null);
   const [emptyConfirmOpen, setEmptyConfirmOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!emptyConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && busyKey !== 'empty-trash') {
+        setEmptyConfirmOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [emptyConfirmOpen, busyKey]);
 
   const folderNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -202,7 +214,21 @@ export function TrashView({
                       <td className="py-3.5 pl-5 sm:pl-6 pr-3">
                         <div className="flex items-center gap-3 min-w-[210px]">
                           <div className="w-10 h-10 rounded-lg bg-[#F3F4F6] dark:bg-[#18181C] border border-[#E6E8EC] dark:border-[#232329] overflow-hidden shrink-0 flex items-center justify-center">
-                            {row.kind === 'media' && (row.media.thumbnailUrl || row.media.url) ? (
+                            {row.kind === 'media' && (row.media.telegramFileId || row.media.thumbTelegramFileId) ? (
+                              <ProtectedImage
+                                photoId={row.media.id}
+                                telegramFileId={row.media.telegramFileId}
+                                thumbTelegramFileId={row.media.thumbTelegramFileId}
+                                assetUrl={
+                                  row.media.thumbnailUrl && !row.media.thumbnailUrl.startsWith('/api/')
+                                    ? row.media.thumbnailUrl
+                                    : undefined
+                                }
+                                thumbMode
+                                alt={row.media.title}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : row.kind === 'media' && (row.media.thumbnailUrl || row.media.url) ? (
                               <img
                                 src={row.media.thumbnailUrl || row.media.url}
                                 alt={row.media.title}
@@ -318,8 +344,12 @@ export function TrashView({
           role="dialog"
           aria-modal="true"
           aria-label="Konfirmasi Kosongkan Sampah"
+          onClick={() => busyKey !== 'empty-trash' && setEmptyConfirmOpen(false)}
         >
-          <div className="w-full max-w-md bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl shadow-2xl p-6 space-y-4">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl shadow-2xl p-6 space-y-4"
+          >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-[#FFF1F2] text-[#BE123C] dark:bg-[#4C0519] dark:text-[#FDA4AF] flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
