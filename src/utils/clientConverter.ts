@@ -357,35 +357,195 @@ export async function inspectExifFromBlob(blob: Blob): Promise<ExifSummary> {
   }
 }
 
-function extractLargestEmbeddedJpeg(bytes: Uint8Array): Uint8Array | null {
-  let best: Uint8Array | null = null;
-  let i = 0;
+interface EmbeddedJpegCandidate {
+  start: number;
+  end: number;
+  width: number;
+  height: number;
+  length: number;
+}
+
+const DECODABLE_SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
+const UNSUPPORTED_SOF_MARKERS = new Set([
+  0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+
+function scanStrictJpegEnd(
+  bytes: Uint8Array,
+  start: number
+): EmbeddedJpegCandidate | null {
   const len = bytes.length;
+  if (start + 4 >= len) return null;
+  if (bytes[start] !== 0xff || bytes[start + 1] !== 0xd8 || bytes[start + 2] !== 0xff) {
+    return null;
+  }
+
+  let pos = start + 2;
+  let seenDecodableSof = false;
+  let width = 0;
+  let height = 0;
+  let scanSteps = 0;
+
+  while (pos < len - 1 && scanSteps < 4096) {
+    scanSteps++;
+    if (bytes[pos] !== 0xff) {
+      return null;
+    }
+    while (pos + 1 < len && bytes[pos + 1] === 0xff) {
+      pos++;
+    }
+    if (pos + 1 >= len) return null;
+
+    const marker = bytes[pos + 1];
+    if (marker === 0xd9) {
+      if (!seenDecodableSof) return null;
+      const end = pos + 2;
+      return { start, end, width, height, length: end - start };
+    }
+    if (marker === 0x00 || marker === 0x01 || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
+      pos += 2;
+      continue;
+    }
+
+    if (pos + 3 >= len) return null;
+    const segLen = (bytes[pos + 2] << 8) | bytes[pos + 3];
+    if (segLen < 2 || pos + 2 + segLen > len) return null;
+
+    if (UNSUPPORTED_SOF_MARKERS.has(marker)) {
+      // Reject Lossless/RAW JPEG streams (e.g. Canon CR2 14-bit SOF3 0xFFC3 sensor payload)
+      return null;
+    }
+
+    if (DECODABLE_SOF_MARKERS.has(marker)) {
+      seenDecodableSof = true;
+      if (segLen >= 7 && pos + 8 < len) {
+        height = (bytes[pos + 5] << 8) | bytes[pos + 6];
+        width = (bytes[pos + 7] << 8) | bytes[pos + 8];
+      }
+    }
+
+    if (marker === 0xda) {
+      // SOS (Start of Scan): must already have seen a browser-decodable SOF0/1/2
+      if (!seenDecodableSof) return null;
+      let scanPos = pos + 2 + segLen;
+      while (scanPos < len - 1) {
+        if (bytes[scanPos] !== 0xff) {
+          scanPos++;
+          continue;
+        }
+        let ffEnd = scanPos + 1;
+        while (ffEnd < len && bytes[ffEnd] === 0xff) {
+          ffEnd++;
+        }
+        if (ffEnd >= len) return null;
+        const nextByte = bytes[ffEnd];
+        if (nextByte === 0x00 || (nextByte >= 0xd0 && nextByte <= 0xd7)) {
+          scanPos = ffEnd + 1;
+          continue;
+        }
+        if (nextByte === 0xd9) {
+          const end = ffEnd + 1;
+          return { start, end, width, height, length: end - start };
+        }
+        // Another marker (e.g., DHT/SOS in progressive SOF2 JPEG): resume marker walking
+        pos = ffEnd - 1;
+        break;
+      }
+      if (scanPos >= len - 1) return null;
+      continue;
+    }
+
+    pos += 2 + segLen;
+  }
+
+  return null;
+}
+
+function hasDecodableSofHeader(slice: Uint8Array): boolean {
+  const limit = Math.min(slice.length - 2, 131072);
+  let hasDecodable = false;
+  for (let k = 2; k < limit; k++) {
+    if (slice[k] === 0xff) {
+      const m = slice[k + 1];
+      if (m === 0xc3) return false; // CR2 lossless RAW stream
+      if (m === 0xc0 || m === 0xc1 || m === 0xc2) hasDecodable = true;
+      if (m === 0xda) return hasDecodable;
+    }
+  }
+  return hasDecodable;
+}
+
+export function extractEmbeddedJpegCandidates(bytes: Uint8Array): Uint8Array[] {
+  const strictCandidates: EmbeddedJpegCandidate[] = [];
+  const len = bytes.length;
+  let i = 0;
 
   while (i < len - 4) {
     if (bytes[i] === 0xff && bytes[i + 1] === 0xd8 && bytes[i + 2] === 0xff) {
-      let j = i + 3;
-      let foundEnd = -1;
-      while (j < len - 1) {
-        if (bytes[j] === 0xff && bytes[j + 1] === 0xd9) {
-          foundEnd = j + 2;
-          break;
+      const m3 = bytes[i + 3];
+      // Standard JPEG starts with APPn (0xE0..0xEF), DQT (0xDB), DHT (0xC4), DRI (0xDD), COM (0xFE), or SOF0..2
+      const plausibleStart =
+        (m3 >= 0xe0 && m3 <= 0xef) ||
+        m3 === 0xdb ||
+        m3 === 0xc4 ||
+        m3 === 0xdd ||
+        m3 === 0xfe ||
+        DECODABLE_SOF_MARKERS.has(m3);
+      if (plausibleStart) {
+        const parsed = scanStrictJpegEnd(bytes, i);
+        if (parsed && parsed.length > 8192) {
+          strictCandidates.push(parsed);
+          i = parsed.end;
+          continue;
         }
-        j++;
-      }
-      if (foundEnd > i + 15000) {
-        const candidate = bytes.subarray(i, foundEnd);
-        if (!best || candidate.length > best.length) {
-          best = candidate;
-        }
-        i = foundEnd;
-        continue;
       }
     }
     i++;
   }
 
-  return best;
+  if (strictCandidates.length > 0) {
+    strictCandidates.sort((a, b) => {
+      const areaA = a.width * a.height;
+      const areaB = b.width * b.height;
+      if (areaB !== areaA) return areaB - areaA;
+      return b.length - a.length;
+    });
+    return strictCandidates.map((c) => bytes.slice(c.start, c.end));
+  }
+
+  // Fallback scanner for cameras with non-standard APPn padding (still excludes SOF3 0xFFC3 RAW streams)
+  const fallbackCandidates: Uint8Array[] = [];
+  let pos = 0;
+  while (pos < len - 4) {
+    if (
+      bytes[pos] === 0xff &&
+      bytes[pos + 1] === 0xd8 &&
+      bytes[pos + 2] === 0xff &&
+      (bytes[pos + 3] === 0xe0 || bytes[pos + 3] === 0xe1 || bytes[pos + 3] === 0xdb)
+    ) {
+      let lastEoi = -1;
+      for (let j = pos + 3; j < Math.min(len - 1, pos + 16 * 1024 * 1024); j++) {
+        if (bytes[j] === 0xff && bytes[j + 1] === 0xd8 && bytes[j + 2] === 0xff && j > pos + 20000) {
+          break;
+        }
+        if (bytes[j] === 0xff && bytes[j + 1] === 0xd9) {
+          lastEoi = j + 2;
+        }
+      }
+      if (lastEoi > pos + 15000) {
+        const slice = bytes.slice(pos, lastEoi);
+        if (hasDecodableSofHeader(slice)) {
+          fallbackCandidates.push(slice);
+        }
+        pos = lastEoi;
+        continue;
+      }
+    }
+    pos++;
+  }
+
+  fallbackCandidates.sort((a, b) => b.length - a.length);
+  return fallbackCandidates;
 }
 
 function uint8ToBinaryString(bytes: Uint8Array): string {
@@ -625,7 +785,29 @@ async function decodeImageBitmapFromBytes(
   mimeType: string
 ): Promise<ImageBitmap> {
   const blob = new Blob([new Uint8Array(bytes)], { type: mimeType });
-  return createImageBitmap(blob);
+  try {
+    return await createImageBitmap(blob);
+  } catch (err) {
+    if (typeof Image === 'undefined' || typeof URL === 'undefined') {
+      throw err;
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.decoding = 'sync';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(err);
+        img.src = url;
+      });
+      if (typeof img.decode === 'function') {
+        await img.decode().catch(() => undefined);
+      }
+      return await createImageBitmap(img);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
 }
 
 async function encodeCanvasAsJpeg(
@@ -633,8 +815,8 @@ async function encodeCanvasAsJpeg(
   maxBytes: number,
   strictCap: boolean
 ): Promise<{ bytes: Uint8Array; width: number; height: number }> {
-  const scales = strictCap ? [1.0, 0.85, 0.72, 0.6, 0.48] : [1.0];
-  const qualities = strictCap ? [0.96, 0.9, 0.84, 0.78] : [1.0, 0.96, 0.92, 0.86, 0.8];
+  const scales = strictCap ? [1.0, 0.85, 0.72, 0.6, 0.48, 0.36] : [1.0];
+  const qualities = strictCap ? [0.96, 0.9, 0.84, 0.78, 0.7] : [1.0, 0.96, 0.92, 0.86, 0.8];
 
   let lastResult: { bytes: Uint8Array; width: number; height: number } | null = null;
 
@@ -644,21 +826,26 @@ async function encodeCanvasAsJpeg(
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Browser tidak mendukung Canvas 2D.');
-    ctx.drawImage(bitmap, 0, 0, w, h);
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Browser tidak mendukung Canvas 2D.');
+      ctx.drawImage(bitmap, 0, 0, w, h);
 
-    for (const quality of qualities) {
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
-      );
-      if (blob) {
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        lastResult = { bytes: buf, width: w, height: h };
-        if (buf.length <= maxBytes) {
-          return lastResult;
+      for (const quality of qualities) {
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+        );
+        if (blob) {
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          lastResult = { bytes: buf, width: w, height: h };
+          if (buf.length <= maxBytes) {
+            return lastResult;
+          }
         }
       }
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }
 
@@ -784,7 +971,9 @@ export async function convertFileToFullQualityJpg(
 
   const arrayBuffer = await file.arrayBuffer();
   const rawBytes = new Uint8Array(arrayBuffer);
-  const { summary: exifSummary, rawTags } = await extractExifFromBytes(rawBytes);
+  const initialExif = await extractExifFromBytes(rawBytes);
+  let exifSummary = initialExif.summary;
+  let rawTags = initialExif.rawTags;
 
   // If already a standard JPEG within size limits, preserve 100% original bytes & EXIF untouched
   if (!wasRaw && (ext === 'jpg' || ext === 'jpeg') && rawBytes.length <= effectiveMaxBytes) {
@@ -811,13 +1000,27 @@ export async function convertFileToFullQualityJpg(
 
   let bitmap: ImageBitmap | null = null;
   if (wasRaw) {
-    const embeddedJpeg = extractLargestEmbeddedJpeg(rawBytes);
-    if (!embeddedJpeg) {
+    const candidates = extractEmbeddedJpegCandidates(rawBytes);
+    for (const candidate of candidates) {
+      try {
+        bitmap = await decodeImageBitmapFromBytes(candidate, 'image/jpeg');
+        if (!hasCameraExif(exifSummary)) {
+          const fallbackExif = await extractExifFromBytes(candidate);
+          if (hasCameraExif(fallbackExif.summary)) {
+            exifSummary = mergeExifSummaries(exifSummary, fallbackExif.summary);
+            rawTags = { ...fallbackExif.rawTags, ...rawTags };
+          }
+        }
+        break;
+      } catch {
+        bitmap = null;
+      }
+    }
+    if (!bitmap) {
       throw new Error(
-        `Berkas RAW ${originalFormat} ini tidak memiliki pratinjau JPEG tertanam untuk konversi browser.`
+        `Berkas RAW ${originalFormat} ini tidak memiliki pratinjau JPEG yang dapat didekode browser.`
       );
     }
-    bitmap = await decodeImageBitmapFromBytes(embeddedJpeg, 'image/jpeg');
   } else {
     bitmap = await decodeImageBitmapFromBytes(rawBytes, file.type || 'image/jpeg');
   }
