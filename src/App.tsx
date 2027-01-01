@@ -50,7 +50,10 @@ import {
   type ThemeMode,
 } from './services/workspaceService';
 import { DEFAULT_WORKSPACE_SETTINGS } from './data/mockWorkspace';
-import { setDetectedServerRuntime } from './utils/clientConverter';
+import {
+  ensureDownloadedJpegExif,
+  setDetectedServerRuntime,
+} from './utils/clientConverter';
 import type {
   ActivityLog,
   AnalyticsEventRecord,
@@ -70,6 +73,7 @@ import { AnalyticsLinksView } from './components/AnalyticsLinksView';
 import { DashboardOverview } from './components/DashboardOverview';
 import { FolderCreateEditModal } from './components/FolderCreateEditModal';
 import { FoldersManagerView } from './components/FoldersManagerView';
+import { LandingPage } from './components/LandingPage';
 import { LoginPage } from './components/LoginPage';
 import { MediaGalleryView } from './components/MediaGalleryView';
 import { MediaLightboxModal } from './components/MediaLightboxModal';
@@ -86,6 +90,8 @@ import { TrashView } from './components/TrashView';
 import { UploadModal } from './components/UploadModal';
 
 type AppRouteState =
+  | { kind: 'landing' }
+  | { kind: 'login' }
   | { kind: 'public'; slug: string }
   | { kind: 'workspace'; module: DashboardModule };
 
@@ -130,7 +136,7 @@ const MODULE_META: Record<DashboardModule, { title: string; subtitle: string; pa
 };
 
 function parseRouteFromBrowser(): AppRouteState {
-  if (typeof window === 'undefined') return { kind: 'workspace', module: 'dashboard' };
+  if (typeof window === 'undefined') return { kind: 'landing' };
   const params = new URLSearchParams(window.location.search);
   const querySlug = params.get('folder');
   if (querySlug) return { kind: 'public', slug: querySlug };
@@ -142,6 +148,10 @@ function parseRouteFromBrowser(): AppRouteState {
   }
 
   switch (path) {
+    case '/login':
+      return { kind: 'login' };
+    case '/dashboard':
+      return { kind: 'workspace', module: 'dashboard' };
     case '/folders':
       return { kind: 'workspace', module: 'folders' };
     case '/media':
@@ -154,8 +164,10 @@ function parseRouteFromBrowser(): AppRouteState {
       return { kind: 'workspace', module: 'trash' };
     case '/settings':
       return { kind: 'workspace', module: 'settings' };
+    case '/':
+    case '/beranda':
     default:
-      return { kind: 'workspace', module: 'dashboard' };
+      return { kind: 'landing' };
   }
 }
 
@@ -409,16 +421,18 @@ export default function App() {
 
   // Redirect URL to /login or /dashboard based on authentication
   useEffect(() => {
-    if (route.kind === 'public') return;
+    if (route.kind === 'public' || route.kind === 'landing') return;
     if (!authInitialized && !session) return;
 
-    if (!session?.isAuthenticated) {
-      if (window.location.pathname !== '/login') {
-        syncUrlPath('/login');
-      }
-    } else if (window.location.pathname === '/login' || window.location.pathname === '/') {
-      const targetModule = route.module;
-      syncUrlPath(MODULE_META[targetModule].path);
+    if (route.kind === 'login' && session?.isAuthenticated) {
+      setRoute({ kind: 'workspace', module: 'dashboard' });
+      syncUrlPath('/dashboard');
+      return;
+    }
+
+    if (route.kind === 'workspace' && !session?.isAuthenticated) {
+      setRoute({ kind: 'login' });
+      syncUrlPath('/login');
     }
   }, [route, session, authInitialized, syncUrlPath]);
 
@@ -588,7 +602,7 @@ export default function App() {
     setFbProofing([]);
     setFbActivities([]);
     setMobileSidebarOpen(false);
-    setRoute({ kind: 'workspace', module: 'dashboard' });
+    setRoute({ kind: 'login' });
     syncUrlPath('/login');
   }, [syncUrlPath]);
 
@@ -1080,7 +1094,8 @@ export default function App() {
     try {
       const resp = await fetch(fetchUrl);
       if (!resp.ok) throw new Error('Gagal mengunduh file');
-      const blob = await resp.blob();
+      const rawBlob = await resp.blob();
+      const blob = await ensureDownloadedJpegExif(rawBlob, media);
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
@@ -1093,7 +1108,7 @@ export default function App() {
       if (lightboxMedia?.id === media.id) {
         setLightboxMedia((prev) => (prev ? { ...prev, downloads: prev.downloads + 1 } : null));
       }
-      showToast(`"${media.title}" berhasil diunduh.`);
+      showToast(`"${media.title}" berhasil diunduh dengan metadata EXIF.`);
     } catch {
       showToast('Gagal mengunduh berkas media.');
     }
@@ -1299,7 +1314,9 @@ export default function App() {
       uploadedAt: now,
       deletedAt: null,
       originalFilename: item.file.name,
-      originalFormat: item.file.name.split('.').pop()?.toUpperCase() || 'JPG',
+      originalFormat: item.originalFormat,
+      wasRaw: item.wasRaw,
+      exif: item.exif,
     }));
 
     updateDemoWorkspace((prev) => ({
@@ -1375,10 +1392,6 @@ export default function App() {
         theme={theme}
         settings={settings}
         onToggleTheme={toggleTheme}
-        onGoToDashboard={() => {
-          setRoute({ kind: 'workspace', module: 'dashboard' });
-          syncUrlPath(session?.isAuthenticated ? '/dashboard' : '/login');
-        }}
         onTrackVisit={trackPublicVisit}
         onTrackDownload={(folderId, mediaId) => recordDownloadCounter(folderId, mediaId)}
         onDemoProofingSubmit={(selection) => {
@@ -1392,7 +1405,30 @@ export default function App() {
     );
   }
 
-  // 2. Direct Login Gate — Never render Dashboard before authentication succeeds
+  // 2. Landing Page (/) — Pengenalan web beserta fitur dan fungsi
+  if (route.kind === 'landing') {
+    return (
+      <LandingPage
+        theme={theme}
+        isAuthenticated={Boolean(session?.isAuthenticated)}
+        onToggleTheme={toggleTheme}
+        onEnterLogin={() => {
+          setRoute({ kind: 'login' });
+          syncUrlPath('/login');
+        }}
+        onOpenDashboard={() => {
+          setRoute({ kind: 'workspace', module: 'dashboard' });
+          syncUrlPath('/dashboard');
+        }}
+        onPreviewSampleGallery={(slug) => {
+          setRoute({ kind: 'public', slug });
+          syncUrlPath(`/f/${encodeURIComponent(slug)}`);
+        }}
+      />
+    );
+  }
+
+  // 3. Direct Login Gate — Never render Dashboard before authentication succeeds
   if (!authInitialized && !session) {
     return (
       <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#0A0A0B] flex items-center justify-center">
@@ -1401,7 +1437,7 @@ export default function App() {
     );
   }
 
-  if (!session?.isAuthenticated || !session.user) {
+  if (route.kind === 'login' || !session?.isAuthenticated || !session.user) {
     return (
       <LoginPage
         theme={theme}

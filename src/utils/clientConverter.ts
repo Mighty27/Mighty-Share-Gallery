@@ -39,22 +39,85 @@ export interface ClientConvertedImage {
   exif: ExifSummary;
 }
 
+function cleanText(val: unknown, maxLen: number): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const cleaned = val.replace(/\u0000/g, '').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+function sanitizeAsciiForExif(val: string, maxLen = 120): string {
+  return val
+    .replace(/\u0000/g, '')
+    .replace(/©/g, '(c)')
+    .replace(/®/g, '(R)')
+    .replace(/×/g, 'x')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function parsePositiveNumber(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+  if (Array.isArray(val) && val.length > 0) return parsePositiveNumber(val[0]);
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^\d+\/\d+$/.test(trimmed)) {
+      const [num, den] = trimmed.split('/').map(Number);
+      if (den > 0 && Number.isFinite(num / den) && num / den > 0) return num / den;
+    }
+    const m = trimmed.match(/(\d+(?:\.\d+)?)/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return undefined;
+}
+
 function formatShutterSpeed(exposureTime: unknown): string | undefined {
+  if (typeof exposureTime === 'string') {
+    const trimmed = exposureTime.trim();
+    const fracMatch = trimmed.match(/^(\d+)\s*\/\s*(\d+)/);
+    if (fracMatch) {
+      const num = Number(fracMatch[1]);
+      const den = Number(fracMatch[2]);
+      if (num > 0 && den > 0) {
+        if (num >= den) return `${Number((num / den).toFixed(1))} s`;
+        return `${num}/${den} s`;
+      }
+    }
+    const secNum = parsePositiveNumber(trimmed);
+    if (secNum) {
+      return secNum >= 1 ? `${Number(secNum.toFixed(1))} s` : `1/${Math.max(1, Math.round(1 / secNum))} s`;
+    }
+    return undefined;
+  }
+
   if (typeof exposureTime !== 'number' || !Number.isFinite(exposureTime) || exposureTime <= 0) {
     return undefined;
   }
   if (exposureTime >= 1) {
     return `${Number(exposureTime.toFixed(1))} s`;
   }
-  return `1/${Math.round(1 / exposureTime)} s`;
+  return `1/${Math.max(1, Math.round(1 / exposureTime))} s`;
 }
 
 function formatExifDate(val: unknown): string | undefined {
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    return val.toISOString().replace('T', ' ').slice(0, 19);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${val.getFullYear()}-${pad(val.getMonth() + 1)}-${pad(val.getDate())} ${pad(
+      val.getHours()
+    )}:${pad(val.getMinutes())}:${pad(val.getSeconds())}`;
   }
-  if (typeof val === 'string' && val.trim()) {
-    return val.trim().slice(0, 32);
+  if (typeof val === 'string') {
+    const cleaned = cleanText(val, 40);
+    if (!cleaned) return undefined;
+    // Normalize EXIF "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DD HH:MM:SS"
+    const m = cleaned.match(/^(\d{4}):(\d{2}):(\d{2})(.*)$/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}${m[4]}`;
+    return cleaned;
   }
   return undefined;
 }
@@ -66,14 +129,26 @@ function toExifDateString(val: unknown): string | undefined {
       val.getHours()
     )}:${pad(val.getMinutes())}:${pad(val.getSeconds())}`;
   }
-  if (typeof val === 'string' && /^\d{4}[-:]\d{2}[-:]\d{2}/.test(val)) {
-    return val.slice(0, 19).replace(/-/g, ':').replace('T', ' ');
+  if (typeof val === 'string') {
+    const cleaned = val.trim();
+    if (/^\d{4}[-:]\d{2}[-:]\d{2}/.test(cleaned)) {
+      const normalized = cleaned.slice(0, 19).replace('T', ' ');
+      const datePart = normalized.slice(0, 10).replace(/-/g, ':');
+      const timePart = normalized.length >= 19 ? normalized.slice(11, 19) : '00:00:00';
+      if (/^\d{4}:\d{2}:\d{2}$/.test(datePart) && /^\d{2}:\d{2}:\d{2}$/.test(timePart)) {
+        return `${datePart} ${timePart}`;
+      }
+    }
+    const parsedDate = new Date(cleaned);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      return toExifDateString(parsedDate);
+    }
   }
   return undefined;
 }
 
-function toRational(num: number, precision = 10000): [number, number] {
-  return [Math.round(Math.abs(num) * precision), precision];
+function toRational(num: number, precision = 100): [number, number] {
+  return [Math.max(1, Math.round(Math.abs(num) * precision)), precision];
 }
 
 function toGpsDms(decimal: number): [[number, number], [number, number], [number, number]] {
@@ -89,41 +164,197 @@ function toGpsDms(decimal: number): [[number, number], [number, number], [number
   ];
 }
 
-function cleanExifSummary(tags: Record<string, unknown>): ExifSummary {
+export function cleanExifSummary(tags: Record<string, unknown>): ExifSummary {
   const summary: ExifSummary = {};
-  if (typeof tags.Make === 'string' && tags.Make.trim()) summary.make = tags.Make.trim().slice(0, 80);
-  if (typeof tags.Model === 'string' && tags.Model.trim()) summary.model = tags.Model.trim().slice(0, 80);
-  const lens = tags.LensModel || tags.Lens || tags.LensInfo;
-  if (typeof lens === 'string' && lens.trim()) summary.lens = lens.trim().slice(0, 100);
-  if (typeof tags.FocalLength === 'number' && Number.isFinite(tags.FocalLength)) {
-    summary.focalLength = `${Math.round(tags.FocalLength)} mm`;
+
+  const make = cleanText(tags.Make, 80);
+  if (make) summary.make = make;
+
+  const model = cleanText(tags.Model ?? tags.UniqueCameraModel, 80);
+  if (model) summary.model = model;
+
+  const lensDirect =
+    cleanText(tags.LensModel, 100) ||
+    cleanText(tags.Lens, 100) ||
+    cleanText(tags.LensID, 100);
+  const lensMake = cleanText(tags.LensMake, 40);
+  if (lensDirect) {
+    summary.lens =
+      lensMake && !lensDirect.toLowerCase().startsWith(lensMake.toLowerCase())
+        ? `${lensMake} ${lensDirect}`.slice(0, 100)
+        : lensDirect;
   }
-  if (typeof tags.FNumber === 'number' && Number.isFinite(tags.FNumber)) {
-    summary.aperture = `f/${Number(tags.FNumber.toFixed(1))}`;
+
+  const focalVal =
+    parsePositiveNumber(tags.FocalLength) ??
+    parsePositiveNumber(tags.FocalLengthIn35mmFormat) ??
+    parsePositiveNumber(tags.FocalLengthIn35mmFilm);
+  if (focalVal) {
+    summary.focalLength = `${Math.round(focalVal)} mm`;
   }
-  const shutter = formatShutterSpeed(tags.ExposureTime);
+
+  let fNumber = parsePositiveNumber(tags.FNumber);
+  if (!fNumber && typeof tags.ApertureValue === 'number' && Number.isFinite(tags.ApertureValue)) {
+    const derived = Math.pow(2, tags.ApertureValue / 2);
+    if (derived > 0.5 && derived < 64) fNumber = derived;
+  }
+  if (fNumber) {
+    summary.aperture = `f/${Number(fNumber.toFixed(1))}`;
+  }
+
+  let exposure = tags.ExposureTime;
+  if (
+    exposure === undefined &&
+    typeof tags.ShutterSpeedValue === 'number' &&
+    Number.isFinite(tags.ShutterSpeedValue)
+  ) {
+    const derived = Math.pow(2, -tags.ShutterSpeedValue);
+    if (derived > 0 && derived < 3600) exposure = derived;
+  }
+  const shutter = formatShutterSpeed(exposure);
   if (shutter) summary.shutterSpeed = shutter;
-  if (typeof tags.ISO === 'number' && Number.isFinite(tags.ISO)) {
-    summary.iso = Math.round(tags.ISO);
+
+  const isoVal =
+    parsePositiveNumber(tags.ISO) ??
+    parsePositiveNumber(tags.ISOSpeedRatings) ??
+    parsePositiveNumber(tags.PhotographicSensitivity) ??
+    parsePositiveNumber(tags.RecommendedExposureIndex);
+  if (isoVal) {
+    summary.iso = Math.round(isoVal);
   }
-  const dt = formatExifDate(tags.DateTimeOriginal || tags.CreateDate);
+
+  const dt = formatExifDate(
+    tags.DateTimeOriginal ?? tags.CreateDate ?? tags.DateTimeDigitized ?? tags.ModifyDate ?? tags.DateTime
+  );
   if (dt) summary.dateTimeOriginal = dt;
+
   if (tags.ColorSpace === 1 || tags.ColorSpace === 'sRGB') {
     summary.colorSpace = 'sRGB IEC61966-2.1';
+  } else if (tags.ColorSpace === 2 || tags.ColorSpace === 'Adobe RGB') {
+    summary.colorSpace = 'Adobe RGB (1998)';
+  } else if (typeof tags.ColorSpace === 'string' && tags.ColorSpace.trim()) {
+    summary.colorSpace = cleanText(tags.ColorSpace, 40);
   }
-  if (typeof tags.Artist === 'string' && tags.Artist.trim()) {
-    summary.artist = tags.Artist.trim().slice(0, 80);
-  }
-  if (typeof tags.Copyright === 'string' && tags.Copyright.trim()) {
-    summary.copyright = tags.Copyright.trim().slice(0, 120);
-  }
+
+  const artist = cleanText(tags.Artist ?? tags.Creator, 80);
+  if (artist) summary.artist = artist;
+
+  const copyright = cleanText(tags.Copyright ?? tags.Rights, 120);
+  if (copyright) summary.copyright = copyright;
+
   if (typeof tags.latitude === 'number' && Number.isFinite(tags.latitude)) {
     summary.gpsLatitude = Number(tags.latitude.toFixed(6));
   }
   if (typeof tags.longitude === 'number' && Number.isFinite(tags.longitude)) {
     summary.gpsLongitude = Number(tags.longitude.toFixed(6));
   }
+
   return summary;
+}
+
+export function hasCameraExif(exif?: ExifSummary | null): boolean {
+  if (!exif) return false;
+  return Boolean(
+    exif.make ||
+      exif.model ||
+      exif.lens ||
+      exif.focalLength ||
+      exif.aperture ||
+      exif.shutterSpeed ||
+      exif.iso ||
+      exif.dateTimeOriginal ||
+      (typeof exif.gpsLatitude === 'number' && typeof exif.gpsLongitude === 'number')
+  );
+}
+
+export function mergeExifSummaries(
+  primary?: ExifSummary | null,
+  fallback?: ExifSummary | null
+): ExifSummary {
+  const a = primary || {};
+  const b = fallback || {};
+  const merged: ExifSummary = {};
+  const strKeys: (keyof Pick<
+    ExifSummary,
+    | 'make'
+    | 'model'
+    | 'lens'
+    | 'focalLength'
+    | 'aperture'
+    | 'shutterSpeed'
+    | 'dateTimeOriginal'
+    | 'colorSpace'
+    | 'artist'
+    | 'copyright'
+  >)[] = [
+    'make',
+    'model',
+    'lens',
+    'focalLength',
+    'aperture',
+    'shutterSpeed',
+    'dateTimeOriginal',
+    'colorSpace',
+    'artist',
+    'copyright',
+  ];
+  for (const k of strKeys) {
+    const val = a[k] || b[k];
+    if (val) merged[k] = val;
+  }
+  if (typeof a.iso === 'number' && Number.isFinite(a.iso)) merged.iso = a.iso;
+  else if (typeof b.iso === 'number' && Number.isFinite(b.iso)) merged.iso = b.iso;
+
+  if (typeof a.gpsLatitude === 'number' && Number.isFinite(a.gpsLatitude)) {
+    merged.gpsLatitude = a.gpsLatitude;
+  } else if (typeof b.gpsLatitude === 'number' && Number.isFinite(b.gpsLatitude)) {
+    merged.gpsLatitude = b.gpsLatitude;
+  }
+
+  if (typeof a.gpsLongitude === 'number' && Number.isFinite(a.gpsLongitude)) {
+    merged.gpsLongitude = a.gpsLongitude;
+  } else if (typeof b.gpsLongitude === 'number' && Number.isFinite(b.gpsLongitude)) {
+    merged.gpsLongitude = b.gpsLongitude;
+  }
+
+  return merged;
+}
+
+export async function extractExifFromBytes(
+  rawBytes: Uint8Array
+): Promise<{ summary: ExifSummary; rawTags: Record<string, unknown> }> {
+  try {
+    const parsed = await exifr.parse(rawBytes, {
+      tiff: true,
+      xmp: true,
+      exif: true,
+      gps: true,
+      iptc: true,
+      jfif: true,
+      translateValues: true,
+      reviveValues: true,
+    });
+    if (parsed && typeof parsed === 'object') {
+      const rawTags = parsed as Record<string, unknown>;
+      return {
+        summary: cleanExifSummary(rawTags),
+        rawTags,
+      };
+    }
+  } catch {
+    // Fallback below
+  }
+  return { summary: {}, rawTags: {} };
+}
+
+export async function inspectExifFromBlob(blob: Blob): Promise<ExifSummary> {
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const { summary } = await extractExifFromBytes(bytes);
+    return summary;
+  } catch {
+    return {};
+  }
 }
 
 function extractLargestEmbeddedJpeg(bytes: Uint8Array): Uint8Array | null {
@@ -174,67 +405,219 @@ function binaryStringToUint8(str: string): Uint8Array {
   return out;
 }
 
-function injectExifBrowser(
+function parseShutterRationalFromText(val: unknown): [number, number] | undefined {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return val >= 1
+      ? [Math.max(1, Math.round(val * 10)), 10]
+      : [1, Math.max(1, Math.round(1 / val))];
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/\s*s$/i, '').trim();
+    const fracMatch = cleaned.match(/^(\d+)\s*\/\s*(\d+)$/);
+    if (fracMatch) {
+      const num = Number(fracMatch[1]);
+      const den = Number(fracMatch[2]);
+      if (num > 0 && den > 0) return [num, den];
+    }
+    const dec = parsePositiveNumber(cleaned);
+    if (dec) {
+      return dec >= 1
+        ? [Math.max(1, Math.round(dec * 10)), 10]
+        : [1, Math.max(1, Math.round(1 / dec))];
+    }
+  }
+  return undefined;
+}
+
+export function injectExifBrowser(
   jpegBytes: Uint8Array,
-  tags: Record<string, unknown>,
+  tagsOrSummary: Record<string, unknown> | ExifSummary,
   width: number,
-  height: number
+  height: number,
+  options?: { fallbackDateIso?: string; software?: string }
 ): { bytes: Uint8Array; preserved: boolean } {
   try {
+    // Only JPEG files support piexif APP1 insertion
+    if (jpegBytes.length < 4 || jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) {
+      return { bytes: jpegBytes, preserved: false };
+    }
+
+    const tags = tagsOrSummary as Record<string, unknown>;
+    const summary = cleanExifSummary(tags);
+    const merged: ExifSummary = mergeExifSummaries(
+      tagsOrSummary as ExifSummary,
+      summary
+    );
+
     const zeroth: Record<number, unknown> = {};
     const exifIfd: Record<number, unknown> = {};
     const gpsIfd: Record<number, unknown> = {};
 
-    if (typeof tags.Make === 'string') zeroth[piexif.ImageIFD.Make] = tags.Make.trim();
-    if (typeof tags.Model === 'string') zeroth[piexif.ImageIFD.Model] = tags.Model.trim();
-    if (typeof tags.Artist === 'string') zeroth[piexif.ImageIFD.Artist] = tags.Artist.trim();
-    if (typeof tags.Copyright === 'string') zeroth[piexif.ImageIFD.Copyright] = tags.Copyright.trim();
+    const makeStr = sanitizeAsciiForExif(merged.make || cleanText(tags.Make, 80) || '', 80);
+    if (makeStr) zeroth[piexif.ImageIFD.Make] = makeStr;
+
+    const modelStr = sanitizeAsciiForExif(merged.model || cleanText(tags.Model, 80) || '', 80);
+    if (modelStr) zeroth[piexif.ImageIFD.Model] = modelStr;
+
+    const artistStr = sanitizeAsciiForExif(merged.artist || cleanText(tags.Artist, 80) || '', 80);
+    if (artistStr) zeroth[piexif.ImageIFD.Artist] = artistStr;
+
+    const copyrightStr = sanitizeAsciiForExif(
+      merged.copyright || cleanText(tags.Copyright, 120) || '',
+      120
+    );
+    if (copyrightStr) zeroth[piexif.ImageIFD.Copyright] = copyrightStr;
+
+    const softwareStr = sanitizeAsciiForExif(
+      cleanText(tags.Software, 80) || options?.software || 'Mighty Share Gallery',
+      80
+    );
+    if (softwareStr) zeroth[piexif.ImageIFD.Software] = softwareStr;
     zeroth[piexif.ImageIFD.Orientation] = 1;
 
-    const dt = toExifDateString(tags.DateTimeOriginal || tags.CreateDate);
+    const dt = toExifDateString(
+      merged.dateTimeOriginal ||
+        tags.DateTimeOriginal ||
+        tags.CreateDate ||
+        tags.ModifyDate ||
+        options?.fallbackDateIso
+    );
     if (dt) {
       zeroth[piexif.ImageIFD.DateTime] = dt;
       exifIfd[piexif.ExifIFD.DateTimeOriginal] = dt;
       exifIfd[piexif.ExifIFD.DateTimeDigitized] = dt;
     }
-    if (typeof tags.ISO === 'number' && Number.isFinite(tags.ISO)) {
-      exifIfd[piexif.ExifIFD.ISOSpeedRatings] = Math.round(tags.ISO);
+
+    const isoVal =
+      (typeof merged.iso === 'number' && merged.iso > 0 ? merged.iso : undefined) ??
+      parsePositiveNumber(tags.ISO) ??
+      parsePositiveNumber(tags.ISOSpeedRatings);
+    if (isoVal) {
+      exifIfd[piexif.ExifIFD.ISOSpeedRatings] = Math.min(65535, Math.max(1, Math.round(isoVal)));
     }
-    if (typeof tags.FNumber === 'number' && Number.isFinite(tags.FNumber)) {
-      exifIfd[piexif.ExifIFD.FNumber] = toRational(tags.FNumber, 100);
+
+    const fNum = parsePositiveNumber(tags.FNumber) ?? parsePositiveNumber(merged.aperture);
+    if (fNum) {
+      exifIfd[piexif.ExifIFD.FNumber] = toRational(fNum, 100);
     }
-    if (typeof tags.ExposureTime === 'number' && Number.isFinite(tags.ExposureTime) && tags.ExposureTime > 0) {
-      exifIfd[piexif.ExifIFD.ExposureTime] =
-        tags.ExposureTime >= 1
-          ? [Math.round(tags.ExposureTime * 10), 10]
-          : [1, Math.max(1, Math.round(1 / tags.ExposureTime))];
+
+    const expRat =
+      parseShutterRationalFromText(tags.ExposureTime) ??
+      parseShutterRationalFromText(merged.shutterSpeed);
+    if (expRat) {
+      exifIfd[piexif.ExifIFD.ExposureTime] = expRat;
     }
-    if (typeof tags.FocalLength === 'number' && Number.isFinite(tags.FocalLength)) {
-      exifIfd[piexif.ExifIFD.FocalLength] = toRational(tags.FocalLength, 100);
+
+    const focalVal = parsePositiveNumber(tags.FocalLength) ?? parsePositiveNumber(merged.focalLength);
+    if (focalVal) {
+      exifIfd[piexif.ExifIFD.FocalLength] = toRational(focalVal, 100);
     }
-    if (typeof tags.LensModel === 'string') {
-      exifIfd[piexif.ExifIFD.LensModel] = tags.LensModel.trim();
+
+    const lensStr = sanitizeAsciiForExif(
+      merged.lens || cleanText(tags.LensModel, 100) || cleanText(tags.Lens, 100) || '',
+      100
+    );
+    if (lensStr) {
+      exifIfd[piexif.ExifIFD.LensModel] = lensStr;
     }
-    if (width > 0) exifIfd[piexif.ExifIFD.PixelXDimension] = width;
-    if (height > 0) exifIfd[piexif.ExifIFD.PixelYDimension] = height;
+
+    if (width > 0) exifIfd[piexif.ExifIFD.PixelXDimension] = Math.round(width);
+    if (height > 0) exifIfd[piexif.ExifIFD.PixelYDimension] = Math.round(height);
     exifIfd[piexif.ExifIFD.ColorSpace] = 1;
 
-    if (typeof tags.latitude === 'number' && Number.isFinite(tags.latitude)) {
-      gpsIfd[piexif.GPSIFD.GPSLatitudeRef] = tags.latitude >= 0 ? 'N' : 'S';
-      gpsIfd[piexif.GPSIFD.GPSLatitude] = toGpsDms(tags.latitude);
+    const lat =
+      typeof merged.gpsLatitude === 'number'
+        ? merged.gpsLatitude
+        : typeof tags.latitude === 'number'
+        ? tags.latitude
+        : undefined;
+    const lon =
+      typeof merged.gpsLongitude === 'number'
+        ? merged.gpsLongitude
+        : typeof tags.longitude === 'number'
+        ? tags.longitude
+        : undefined;
+
+    if (typeof lat === 'number' && Number.isFinite(lat)) {
+      gpsIfd[piexif.GPSIFD.GPSLatitudeRef] = lat >= 0 ? 'N' : 'S';
+      gpsIfd[piexif.GPSIFD.GPSLatitude] = toGpsDms(lat);
     }
-    if (typeof tags.longitude === 'number' && Number.isFinite(tags.longitude)) {
-      gpsIfd[piexif.GPSIFD.GPSLongitudeRef] = tags.longitude >= 0 ? 'E' : 'W';
-      gpsIfd[piexif.GPSIFD.GPSLongitude] = toGpsDms(tags.longitude);
+    if (typeof lon === 'number' && Number.isFinite(lon)) {
+      gpsIfd[piexif.GPSIFD.GPSLongitudeRef] = lon >= 0 ? 'E' : 'W';
+      gpsIfd[piexif.GPSIFD.GPSLongitude] = toGpsDms(lon);
     }
 
     const exifBytes = piexif.dump({ '0th': zeroth, Exif: exifIfd, GPS: gpsIfd });
     const binaryJpeg = uint8ToBinaryString(jpegBytes);
     const inserted = piexif.insert(exifBytes, binaryJpeg);
-    return { bytes: binaryStringToUint8(inserted), preserved: true };
+    const outBytes = binaryStringToUint8(inserted);
+    const hasSubstantive =
+      Boolean(makeStr || modelStr || lensStr || isoVal || fNum || expRat || focalVal || dt) ||
+      typeof lat === 'number';
+    return { bytes: outBytes, preserved: hasSubstantive };
   } catch {
     return { bytes: jpegBytes, preserved: false };
   }
+}
+
+function parseDimensionsString(dimensions?: string): { width: number; height: number } {
+  if (!dimensions) return { width: 0, height: 0 };
+  const m = dimensions.match(/(\d+)\s*[×x]\s*(\d+)/i);
+  if (!m) return { width: 0, height: 0 };
+  return { width: Number(m[1]) || 0, height: Number(m[2]) || 0 };
+}
+
+export async function ensureDownloadedJpegExif(
+  blob: Blob,
+  media?: {
+    exif?: ExifSummary;
+    title?: string;
+    uploadedAt?: string;
+    dimensions?: string;
+  }
+): Promise<Blob> {
+  try {
+    const rawBytes = new Uint8Array(await blob.arrayBuffer());
+    // Skip non-JPEG files
+    if (rawBytes.length < 4 || rawBytes[0] !== 0xff || rawBytes[1] !== 0xd8) {
+      return blob;
+    }
+
+    const existing = await extractExifFromBytes(rawBytes);
+    const existingHasCamera = hasCameraExif(existing.summary);
+    const incomingHasCamera = hasCameraExif(media?.exif);
+
+    // Preserve 100% original bytes if image already carries real camera EXIF and we aren't enriching missing tags
+    if (existingHasCamera && (!incomingHasCamera || existing.summary.model)) {
+      return blob;
+    }
+
+    const mergedSummary = mergeExifSummaries(existing.summary, media?.exif);
+    if (!hasCameraExif(mergedSummary) && !media?.uploadedAt) {
+      return blob;
+    }
+
+    const { width, height } = parseDimensionsString(media?.dimensions);
+    const mergedTags: Record<string, unknown> = {
+      ...existing.rawTags,
+      ...mergedSummary,
+    };
+    const injected = injectExifBrowser(mergedBytesOrSource(rawBytes), mergedTags, width, height, {
+      fallbackDateIso: media?.uploadedAt,
+      software: 'Mighty Share Gallery',
+    });
+
+    if (injected.bytes !== rawBytes && injected.bytes.length > rawBytes.length * 0.5) {
+      return new Blob([new Uint8Array(injected.bytes)], { type: 'image/jpeg' });
+    }
+    return blob;
+  } catch {
+    return blob;
+  }
+}
+
+function mergedBytesOrSource(bytes: Uint8Array): Uint8Array {
+  return bytes;
 }
 
 async function decodeImageBitmapFromBytes(
@@ -332,8 +715,16 @@ function isRunningOnServerlessHost(): boolean {
   if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
     return false;
   }
-  // Safe default for deployed custom domains & *.netlify.app when runtime isn't probed yet
   return true;
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 export async function convertFileToFullQualityJpg(
@@ -346,7 +737,6 @@ export async function convertFileToFullQualityJpg(
   const wasRaw = RAW_EXT_SET.has(ext);
   const originalFormat = (ext || 'IMG').toUpperCase();
 
-  // Try backend /api/convert on Node server (or small files) first when not hitting Netlify ceiling
   const canUseServerConvert = !onNetlify || file.size <= 3.5 * 1024 * 1024;
   if (canUseServerConvert && (wasRaw || ext === 'heic' || ext === 'heif' || ext === 'tif' || ext === 'tiff')) {
     try {
@@ -359,7 +749,7 @@ export async function convertFileToFullQualityJpg(
         let meta: Partial<ClientConvertedImage> = {};
         if (header) {
           try {
-            meta = JSON.parse(atob(header)) as Partial<ClientConvertedImage>;
+            meta = JSON.parse(decodeBase64Utf8(header)) as Partial<ClientConvertedImage>;
           } catch {
             // ignore
           }
@@ -392,24 +782,7 @@ export async function convertFileToFullQualityJpg(
 
   const arrayBuffer = await file.arrayBuffer();
   const rawBytes = new Uint8Array(arrayBuffer);
-
-  let rawTags: Record<string, unknown> = {};
-  try {
-    const parsed = await exifr.parse(rawBytes, {
-      tiff: true,
-      xmp: true,
-      exif: true,
-      gps: true,
-      iptc: true,
-    });
-    if (parsed && typeof parsed === 'object') {
-      rawTags = parsed as Record<string, unknown>;
-    }
-  } catch {
-    rawTags = {};
-  }
-
-  const exifSummary = cleanExifSummary(rawTags);
+  const { summary: exifSummary, rawTags } = await extractExifFromBytes(rawBytes);
 
   // If already a standard JPEG within size limits, preserve 100% original bytes & EXIF untouched
   if (!wasRaw && (ext === 'jpg' || ext === 'jpeg') && rawBytes.length <= effectiveMaxBytes) {
@@ -426,7 +799,7 @@ export async function convertFileToFullQualityJpg(
         height,
         originalFormat,
         wasRaw: false,
-        metadataPreserved: true,
+        metadataPreserved: hasCameraExif(exifSummary),
         exif: exifSummary,
       };
     } catch {
@@ -450,7 +823,10 @@ export async function convertFileToFullQualityJpg(
   try {
     const encoded = await encodeCanvasAsJpeg(bitmap, effectiveMaxBytes, onNetlify);
     const thumbBlob = await createThumbnailBlob(bitmap);
-    const withExif = injectExifBrowser(encoded.bytes, rawTags, encoded.width, encoded.height);
+    const withExif = injectExifBrowser(encoded.bytes, rawTags, encoded.width, encoded.height, {
+      fallbackDateIso: file.lastModified ? new Date(file.lastModified).toISOString() : undefined,
+      software: 'Mighty Share Gallery',
+    });
     const finalBytes =
       withExif.bytes.length <= effectiveMaxBytes ? withExif.bytes : encoded.bytes;
     const finalBlob = new Blob([new Uint8Array(finalBytes)], { type: 'image/jpeg' });
@@ -463,7 +839,7 @@ export async function convertFileToFullQualityJpg(
       wasRaw,
       metadataPreserved:
         (finalBytes === withExif.bytes && withExif.preserved) ||
-        Object.keys(exifSummary).length > 0,
+        hasCameraExif(exifSummary),
       exif: exifSummary,
     };
   } finally {

@@ -102,7 +102,7 @@ export function LoginPage({
 
     if (authTab === 'login' && matchesDemoUser) {
       if (trimmedPass !== DEMO_WORKSPACE_CREDENTIALS.password) {
-        setError('Kata sandi akun demo salah. Gunakan password123.');
+        setError('Kata sandi tidak cocok. Silakan periksa kembali.');
         return;
       }
       setLoading(true);
@@ -115,9 +115,7 @@ export function LoginPage({
 
     // Real Firebase Auth flow
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedId.toLowerCase())) {
-      setError(
-        `Username "${trimmedId}" tidak dikenali. Gunakan alamat email valid atau akun demo (${DEMO_WORKSPACE_CREDENTIALS.email}).`
-      );
+      setError('Format email tidak valid. Gunakan alamat email yang terdaftar.');
       return;
     }
     if (trimmedPass.length < 6) {
@@ -272,14 +270,13 @@ export function LoginPage({
 
       {/* Right Login Card Column */}
       <div className="flex-1 lg:col-span-7 flex flex-col justify-between p-5 sm:p-8 lg:p-12">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center justify-between lg:justify-end gap-4">
           <div className="flex items-center gap-2.5 lg:hidden">
             <div className="w-8 h-8 rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] flex items-center justify-center">
               <FolderKanban className="w-4 h-4" />
             </div>
             <span className="text-sm font-semibold tracking-tight">Mighty Share Workspace</span>
           </div>
-          <div className="hidden lg:block" />
 
           <button
             type="button"
@@ -379,7 +376,7 @@ export function LoginPage({
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="demo@mightyshare.id"
+                  placeholder="nama@studio.id"
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] placeholder:text-[#6B7280]/70 focus:outline-none focus:border-[#4F46E5] dark:focus:border-[#6366F1]"
                 />
               </div>
@@ -499,16 +496,6 @@ export function LoginPage({
                   </svg>
                   <span>{googleLoading ? 'Menghubungkan...' : 'Google Cloud'}</span>
                 </button>
-              </div>
-
-              <div className="px-3.5 py-2.5 rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[11px] text-[#6B7280] dark:text-[#71717A] space-y-0.5">
-                <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">
-                  Kredensial Demo Opsional:
-                </p>
-                <p className="font-mono tabular-nums">
-                  Email: {DEMO_WORKSPACE_CREDENTIALS.email} · Sandi:{' '}
-                  {DEMO_WORKSPACE_CREDENTIALS.password}
-                </p>
               </div>
             </div>
           </div>

@@ -115,6 +115,38 @@ function toGpsDms(decimal: number): [[number, number], [number, number], [number
   ];
 }
 
+function cleanServerExifText(val: unknown, maxLen: number): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const cleaned = val.replace(/\u0000/g, '').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+function sanitizeServerAscii(val: string, maxLen = 120): string {
+  return val
+    .replace(/\u0000/g, '')
+    .replace(/©/g, '(c)')
+    .replace(/®/g, '(R)')
+    .replace(/×/g, 'x')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function parseServerPositiveNumber(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+  if (Array.isArray(val) && val.length > 0) return parseServerPositiveNumber(val[0]);
+  if (typeof val === 'string') {
+    const m = val.trim().match(/(\d+(?:\.\d+)?)/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return undefined;
+}
+
 async function extractMetadata(buffer: Buffer): Promise<{
   summary: ExtractedExifSummary;
   rawTags: Record<string, unknown>;
@@ -126,6 +158,7 @@ async function extractMetadata(buffer: Buffer): Promise<{
       gps: true,
       iptc: true,
       xmp: true,
+      jfif: true,
       translateValues: true,
       reviveValues: true,
     })) as Record<string, unknown> | null;
@@ -134,31 +167,52 @@ async function extractMetadata(buffer: Buffer): Promise<{
       return { summary: {}, rawTags: {} };
     }
 
+    const focalVal =
+      parseServerPositiveNumber(parsed.FocalLength) ??
+      parseServerPositiveNumber(parsed.FocalLengthIn35mmFormat) ??
+      parseServerPositiveNumber(parsed.FocalLengthIn35mmFilm);
+    let fNumber = parseServerPositiveNumber(parsed.FNumber);
+    if (!fNumber && typeof parsed.ApertureValue === 'number' && Number.isFinite(parsed.ApertureValue)) {
+      const derived = Math.pow(2, parsed.ApertureValue / 2);
+      if (derived > 0.5 && derived < 64) fNumber = derived;
+    }
+    let exposure = parsed.ExposureTime;
+    if (
+      exposure === undefined &&
+      typeof parsed.ShutterSpeedValue === 'number' &&
+      Number.isFinite(parsed.ShutterSpeedValue)
+    ) {
+      const derived = Math.pow(2, -parsed.ShutterSpeedValue);
+      if (derived > 0 && derived < 3600) exposure = derived;
+    }
+    const isoVal =
+      parseServerPositiveNumber(parsed.ISO) ??
+      parseServerPositiveNumber(parsed.ISOSpeedRatings) ??
+      parseServerPositiveNumber(parsed.PhotographicSensitivity) ??
+      parseServerPositiveNumber(parsed.RecommendedExposureIndex);
+
     const summary: ExtractedExifSummary = {
-      make: typeof parsed.Make === 'string' ? parsed.Make.trim() : undefined,
-      model: typeof parsed.Model === 'string' ? parsed.Model.trim() : undefined,
+      make: cleanServerExifText(parsed.Make, 80),
+      model: cleanServerExifText(parsed.Model ?? parsed.UniqueCameraModel, 80),
       lens:
-        typeof parsed.LensModel === 'string'
-          ? parsed.LensModel.trim()
-          : typeof parsed.Lens === 'string'
-          ? parsed.Lens.trim()
-          : undefined,
-      focalLength:
-        typeof parsed.FocalLength === 'number'
-          ? `${Math.round(parsed.FocalLength)} mm`
-          : undefined,
-      aperture:
-        typeof parsed.FNumber === 'number'
-          ? `f/${Number(parsed.FNumber.toFixed(1))}`
-          : undefined,
-      shutterSpeed: formatShutterSpeed(parsed.ExposureTime),
-      iso: typeof parsed.ISO === 'number' ? parsed.ISO : undefined,
-      dateTimeOriginal: formatExifDate(parsed.DateTimeOriginal ?? parsed.CreateDate),
-      colorSpace: typeof parsed.ColorSpace === 'string' ? parsed.ColorSpace : 'sRGB',
-      artist: typeof parsed.Artist === 'string' ? parsed.Artist.trim() : undefined,
-      copyright: typeof parsed.Copyright === 'string' ? parsed.Copyright.trim() : undefined,
-      gpsLatitude: typeof parsed.latitude === 'number' ? parsed.latitude : undefined,
-      gpsLongitude: typeof parsed.longitude === 'number' ? parsed.longitude : undefined,
+        cleanServerExifText(parsed.LensModel, 100) ||
+        cleanServerExifText(parsed.Lens, 100) ||
+        cleanServerExifText(parsed.LensID, 100),
+      focalLength: focalVal ? `${Math.round(focalVal)} mm` : undefined,
+      aperture: fNumber ? `f/${Number(fNumber.toFixed(1))}` : undefined,
+      shutterSpeed: formatShutterSpeed(exposure),
+      iso: isoVal ? Math.round(isoVal) : undefined,
+      dateTimeOriginal: formatExifDate(
+        parsed.DateTimeOriginal ?? parsed.CreateDate ?? parsed.DateTimeDigitized ?? parsed.ModifyDate
+      ),
+      colorSpace:
+        parsed.ColorSpace === 1 || parsed.ColorSpace === 'sRGB'
+          ? 'sRGB IEC61966-2.1'
+          : cleanServerExifText(parsed.ColorSpace, 40) || 'sRGB IEC61966-2.1',
+      artist: cleanServerExifText(parsed.Artist ?? parsed.Creator, 80),
+      copyright: cleanServerExifText(parsed.Copyright ?? parsed.Rights, 120),
+      gpsLatitude: typeof parsed.latitude === 'number' ? Number(parsed.latitude.toFixed(6)) : undefined,
+      gpsLongitude: typeof parsed.longitude === 'number' ? Number(parsed.longitude.toFixed(6)) : undefined,
     };
 
     return { summary, rawTags: parsed };
@@ -173,71 +227,96 @@ function buildExifSegmentFromParsed(rawTags: Record<string, unknown>): string | 
     const exif: Record<number, unknown> = {};
     const gps: Record<number, unknown> = {};
 
-    if (typeof rawTags.Make === 'string') {
-      zeroth[piexif.ImageIFD.Make] = rawTags.Make.trim();
-    }
-    if (typeof rawTags.Model === 'string') {
-      zeroth[piexif.ImageIFD.Model] = rawTags.Model.trim();
-    }
-    if (typeof rawTags.Software === 'string') {
-      zeroth[piexif.ImageIFD.Software] = rawTags.Software.trim();
-    }
-    if (typeof rawTags.Artist === 'string') {
-      zeroth[piexif.ImageIFD.Artist] = rawTags.Artist.trim();
-    }
-    if (typeof rawTags.Copyright === 'string') {
-      zeroth[piexif.ImageIFD.Copyright] = rawTags.Copyright.trim();
-    }
+    const makeStr = cleanServerExifText(rawTags.Make, 80);
+    if (makeStr) zeroth[piexif.ImageIFD.Make] = sanitizeServerAscii(makeStr, 80);
+
+    const modelStr = cleanServerExifText(rawTags.Model ?? rawTags.UniqueCameraModel, 80);
+    if (modelStr) zeroth[piexif.ImageIFD.Model] = sanitizeServerAscii(modelStr, 80);
+
+    const swStr = cleanServerExifText(rawTags.Software, 80) || 'Mighty Share Gallery';
+    zeroth[piexif.ImageIFD.Software] = sanitizeServerAscii(swStr, 80);
+
+    const artistStr = cleanServerExifText(rawTags.Artist ?? rawTags.Creator, 80);
+    if (artistStr) zeroth[piexif.ImageIFD.Artist] = sanitizeServerAscii(artistStr, 80);
+
+    const copyStr = cleanServerExifText(rawTags.Copyright ?? rawTags.Rights, 120);
+    if (copyStr) zeroth[piexif.ImageIFD.Copyright] = sanitizeServerAscii(copyStr, 120);
+
     zeroth[piexif.ImageIFD.Orientation] = 1; // Normalized via sharp().rotate()
 
-    const dtOrig = toExifDateString(rawTags.DateTimeOriginal ?? rawTags.CreateDate);
+    const dtOrig = toExifDateString(
+      rawTags.DateTimeOriginal ?? rawTags.CreateDate ?? rawTags.DateTimeDigitized
+    );
     if (dtOrig) {
       exif[piexif.ExifIFD.DateTimeOriginal] = dtOrig;
       exif[piexif.ExifIFD.DateTimeDigitized] = dtOrig;
       zeroth[piexif.ImageIFD.DateTime] = dtOrig;
     }
-    if (typeof rawTags.ExposureTime === 'number' && rawTags.ExposureTime > 0) {
+
+    const expVal =
+      typeof rawTags.ExposureTime === 'number' && rawTags.ExposureTime > 0
+        ? rawTags.ExposureTime
+        : typeof rawTags.ShutterSpeedValue === 'number' && Number.isFinite(rawTags.ShutterSpeedValue)
+        ? Math.pow(2, -rawTags.ShutterSpeedValue)
+        : undefined;
+    if (expVal && expVal > 0) {
       exif[piexif.ExifIFD.ExposureTime] =
-        rawTags.ExposureTime < 1
-          ? [1, Math.max(1, Math.round(1 / rawTags.ExposureTime))]
-          : toRational(rawTags.ExposureTime, 100);
+        expVal < 1
+          ? [1, Math.max(1, Math.round(1 / expVal))]
+          : toRational(expVal, 100);
     }
-    if (typeof rawTags.FNumber === 'number' && rawTags.FNumber > 0) {
-      exif[piexif.ExifIFD.FNumber] = toRational(rawTags.FNumber, 100);
+
+    const fVal =
+      parseServerPositiveNumber(rawTags.FNumber) ??
+      (typeof rawTags.ApertureValue === 'number' && Number.isFinite(rawTags.ApertureValue)
+        ? Math.pow(2, rawTags.ApertureValue / 2)
+        : undefined);
+    if (fVal && fVal > 0) {
+      exif[piexif.ExifIFD.FNumber] = toRational(fVal, 100);
     }
-    if (typeof rawTags.ISO === 'number' && rawTags.ISO > 0) {
-      exif[piexif.ExifIFD.ISOSpeedRatings] = Math.round(rawTags.ISO);
+
+    const isoVal =
+      parseServerPositiveNumber(rawTags.ISO) ??
+      parseServerPositiveNumber(rawTags.ISOSpeedRatings) ??
+      parseServerPositiveNumber(rawTags.PhotographicSensitivity);
+    if (isoVal && isoVal > 0) {
+      exif[piexif.ExifIFD.ISOSpeedRatings] = Math.min(65535, Math.max(1, Math.round(isoVal)));
     }
-    if (typeof rawTags.FocalLength === 'number' && rawTags.FocalLength > 0) {
-      exif[piexif.ExifIFD.FocalLength] = toRational(rawTags.FocalLength, 100);
+
+    const focalVal =
+      parseServerPositiveNumber(rawTags.FocalLength) ??
+      parseServerPositiveNumber(rawTags.FocalLengthIn35mmFormat);
+    if (focalVal && focalVal > 0) {
+      exif[piexif.ExifIFD.FocalLength] = toRational(focalVal, 100);
     }
-    if (typeof rawTags.FocalLengthIn35mmFormat === 'number') {
-      exif[piexif.ExifIFD.FocalLengthIn35mmFilm] = Math.round(rawTags.FocalLengthIn35mmFormat);
+
+    const focal35 = parseServerPositiveNumber(rawTags.FocalLengthIn35mmFormat);
+    if (focal35) {
+      exif[piexif.ExifIFD.FocalLengthIn35mmFilm] = Math.round(focal35);
     }
-    if (typeof rawTags.LensModel === 'string') {
-      exif[piexif.ExifIFD.LensModel] = rawTags.LensModel.trim();
+
+    const lensStr = cleanServerExifText(rawTags.LensModel ?? rawTags.Lens ?? rawTags.LensID, 100);
+    if (lensStr) {
+      exif[piexif.ExifIFD.LensModel] = sanitizeServerAscii(lensStr, 100);
     }
-    if (typeof rawTags.LensMake === 'string') {
-      exif[piexif.ExifIFD.LensMake] = rawTags.LensMake.trim();
+
+    const lensMake = cleanServerExifText(rawTags.LensMake, 60);
+    if (lensMake) {
+      exif[piexif.ExifIFD.LensMake] = sanitizeServerAscii(lensMake, 60);
     }
-    if (typeof rawTags.ExposureBiasValue === 'number') {
+
+    if (typeof rawTags.ExposureBiasValue === 'number' && Number.isFinite(rawTags.ExposureBiasValue)) {
       const bias = rawTags.ExposureBiasValue;
       exif[piexif.ExifIFD.ExposureBiasValue] = [Math.round(bias * 100), 100];
     }
+
+    exif[piexif.ExifIFD.ColorSpace] = 1;
 
     if (typeof rawTags.latitude === 'number' && typeof rawTags.longitude === 'number') {
       gps[piexif.GPSIFD.GPSLatitudeRef] = rawTags.latitude >= 0 ? 'N' : 'S';
       gps[piexif.GPSIFD.GPSLatitude] = toGpsDms(rawTags.latitude);
       gps[piexif.GPSIFD.GPSLongitudeRef] = rawTags.longitude >= 0 ? 'E' : 'W';
       gps[piexif.GPSIFD.GPSLongitude] = toGpsDms(rawTags.longitude);
-    }
-
-    if (
-      Object.keys(zeroth).length === 1 &&
-      Object.keys(exif).length === 0 &&
-      Object.keys(gps).length === 0
-    ) {
-      return null;
     }
 
     return piexif.dump({ '0th': zeroth, Exif: exif, GPS: gps });

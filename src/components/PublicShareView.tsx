@@ -7,12 +7,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  ArrowLeft,
   CalendarClock,
+  Camera,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   Download,
   Eye,
@@ -20,12 +22,15 @@ import {
   FolderLock,
   Grid2x2,
   Heart,
+  KeyRound,
   LayoutGrid,
   List,
   Loader2,
   Lock,
+  MapPin,
   Moon,
   Send,
+  ShieldCheck,
   Square,
   Sun,
   X,
@@ -46,13 +51,21 @@ import {
   mapPhotoItemToMediaItem,
   type ThemeMode,
 } from '../services/workspaceService';
-import type {
-  Folder,
-  FolderItem,
-  MediaItem,
-  ProofingSelection,
-  WorkspaceSettings,
+import {
+  formatExifLine,
+  type ExifSummary,
+  type Folder,
+  type FolderItem,
+  type MediaItem,
+  type ProofingSelection,
+  type WorkspaceSettings,
 } from '../types';
+import {
+  ensureDownloadedJpegExif,
+  hasCameraExif,
+  inspectExifFromBlob,
+  mergeExifSummaries,
+} from '../utils/clientConverter';
 import { buildStoreZipBlob, type ZipEntryInput } from '../utils/zipDownload';
 import { ProtectedImage } from './ProtectedImage';
 import { StatusBadge } from './StatusBadge';
@@ -64,7 +77,6 @@ interface PublicShareViewProps {
   theme: ThemeMode;
   settings: WorkspaceSettings;
   onToggleTheme: () => void;
-  onGoToDashboard: () => void;
   onTrackVisit: (folderId: string) => void;
   onTrackDownload: (folderId: string, mediaId: string) => void;
   onDemoProofingSubmit?: (selection: ProofingSelection) => void;
@@ -75,7 +87,6 @@ export function PublicShareView({
   theme,
   settings,
   onToggleTheme,
-  onGoToDashboard,
   onTrackVisit,
   onTrackDownload,
   onDemoProofingSubmit,
@@ -96,6 +107,9 @@ export function PublicShareView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDownloading, setBulkDownloading] = useState(false);
   const [lightboxItem, setLightboxItem] = useState<MediaItem | null>(null);
+  const [showExifDetail, setShowExifDetail] = useState(true);
+  const [inspectedExif, setInspectedExif] = useState<ExifSummary | null>(null);
+  const [inspectingExif, setInspectingExif] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Client Proofing (Favorites)
@@ -111,6 +125,7 @@ export function PublicShareView({
   const suppressClickIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const trackedVisitFolderRef = useRef<string | null>(null);
+  const exifCacheRef = useRef<Map<string, ExifSummary>>(new Map());
 
   const showNotice = (msg: string) => {
     setToast(msg);
@@ -257,6 +272,60 @@ export function PublicShareView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightboxItem, displayedMedia]);
 
+  // Live EXIF inspection for lightbox image when stored metadata is missing/incomplete
+  useEffect(() => {
+    if (!lightboxItem) {
+      setInspectedExif(null);
+      setInspectingExif(false);
+      return;
+    }
+
+    const cached = exifCacheRef.current.get(lightboxItem.id);
+    if (cached) {
+      setInspectedExif(cached);
+      setInspectingExif(false);
+      return;
+    }
+
+    if (hasCameraExif(lightboxItem.exif) && lightboxItem.exif?.model) {
+      setInspectedExif(null);
+      setInspectingExif(false);
+      return;
+    }
+
+    const sourceUrl = lightboxItem.telegramFileId
+      ? `/api/telegram/file/${encodeURIComponent(lightboxItem.telegramFileId)}`
+      : lightboxItem.url;
+    if (!sourceUrl) {
+      setInspectedExif(null);
+      setInspectingExif(false);
+      return;
+    }
+
+    let cancelled = false;
+    setInspectingExif(true);
+    setInspectedExif(null);
+
+    fetch(sourceUrl)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then(async (blob) => {
+        if (!blob || cancelled) return;
+        const parsed = await inspectExifFromBlob(blob);
+        if (!cancelled) {
+          exifCacheRef.current.set(lightboxItem.id, parsed);
+          setInspectedExif(parsed);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setInspectingExif(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lightboxItem]);
+
   useEffect(() => {
     if (!proofingModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -337,7 +406,13 @@ export function PublicShareView({
     try {
       const resp = await fetch(url);
       if (!resp.ok) throw new Error('failed');
-      const blob = await resp.blob();
+      const rawBlob = await resp.blob();
+      const cachedExif = exifCacheRef.current.get(item.id);
+      const effectiveExif = mergeExifSummaries(item.exif, cachedExif);
+      const blob = await ensureDownloadedJpegExif(rawBlob, {
+        ...item,
+        exif: effectiveExif,
+      });
       const dlUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = dlUrl;
@@ -356,7 +431,7 @@ export function PublicShareView({
         });
       }
       onTrackDownload(folder.id, item.id);
-      showNotice(`${item.title} diunduh.`);
+      showNotice(`${item.title} diunduh dengan metadata EXIF.`);
     } catch {
       showNotice('Gagal mengunduh file media.');
     }
@@ -389,9 +464,16 @@ export function PublicShareView({
         const { url, fileName } = resolveDownloadUrl(item);
         const resp = await fetch(url);
         if (resp.ok) {
+          const rawBlob = await resp.blob();
+          const cachedExif = exifCacheRef.current.get(item.id);
+          const effectiveExif = mergeExifSummaries(item.exif, cachedExif);
+          const finalBlob = await ensureDownloadedJpegExif(rawBlob, {
+            ...item,
+            exif: effectiveExif,
+          });
           entries.push({
             filename: fileName,
-            data: new Uint8Array(await resp.arrayBuffer()),
+            data: new Uint8Array(await finalBlob.arrayBuffer()),
           });
           onTrackDownload(folder.id, item.id);
         }
@@ -413,7 +495,7 @@ export function PublicShareView({
         a.click();
         a.remove();
         window.setTimeout(() => URL.revokeObjectURL(dlUrl), 1200);
-        showNotice(`${entries.length} foto dikemas ke ZIP.`);
+        showNotice(`${entries.length} foto + metadata EXIF dikemas ke ZIP.`);
       }
       setSelectionMode(false);
       setSelectedIds(new Set());
@@ -520,18 +602,13 @@ export function PublicShareView({
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] flex flex-col">
-      <header className="sticky top-0 z-30 h-16 bg-white/90 dark:bg-[#121215]/90 backdrop-blur-sm border-b border-[#E6E8EC] dark:border-[#232329]">
+      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/90 dark:bg-[#121215]/90 backdrop-blur-md border-b border-[#E6E8EC] dark:border-[#232329]">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onGoToDashboard}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:opacity-85 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Workspace</span>
-            </button>
-            <span className="text-xs font-medium text-[#6B7280] dark:text-[#71717A] truncate hidden sm:inline">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-[#4F46E5]/10 dark:bg-[#6366F1]/15 border border-[#4F46E5]/20 dark:border-[#6366F1]/25 flex items-center justify-center text-[#4F46E5] dark:text-[#818CF8] shrink-0">
+              <Camera className="w-3.5 h-3.5" />
+            </div>
+            <span className="text-xs sm:text-sm font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5] truncate">
               {effectiveSettings.workspaceName}
             </span>
           </div>
@@ -539,7 +616,7 @@ export function PublicShareView({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="p-2 rounded-lg border border-[#E6E8EC] dark:border-[#232329] text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#111827] dark:hover:text-[#F4F4F5] cursor-pointer"
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors cursor-pointer"
             aria-label="Ganti tema tampilan"
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -547,88 +624,188 @@ export function PublicShareView({
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col">
         {loading ? (
-          <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#6B7280]">
+          <div className="flex-1 min-h-[calc(100dvh-8.5rem)] flex flex-col items-center justify-center gap-3 text-xs text-[#6B7280] dark:text-[#71717A]">
             <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
             <span>Memuat galeri berbagi...</span>
           </div>
         ) : !folder ? (
-          <div className="max-w-md mx-auto bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-8 text-center space-y-3">
-            <FolderLock className="w-8 h-8 mx-auto text-[#6B7280]" />
-            <h1 className="text-base font-semibold">Tautan Folder Tidak Ditemukan</h1>
-            <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-              Folder mungkin telah dipindahkan ke Sampah atau URL berbagi tidak valid.
-            </p>
-            <button
-              type="button"
-              onClick={onGoToDashboard}
-              className="px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
-            >
-              Masuk ke Workspace
-            </button>
+          <div className="flex-1 min-h-[calc(100dvh-8.5rem)] flex items-center justify-center py-4">
+            <div className="w-full max-w-[420px] bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-7 sm:p-8 text-center space-y-3 shadow-[0_20px_50px_-15px_rgba(17,24,39,0.08)] dark:shadow-[0_24px_60px_-15px_rgba(0,0,0,0.65)]">
+              <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-zinc-100 dark:bg-zinc-900 border border-[#E6E8EC] dark:border-[#232329] text-[#6B7280] dark:text-[#A1A1AA]">
+                <FolderLock className="w-5 h-5" />
+              </div>
+              <h1 className="text-lg font-semibold tracking-tight">Tautan Folder Tidak Ditemukan</h1>
+              <p className="text-xs sm:text-[13px] leading-relaxed text-[#6B7280] dark:text-[#71717A]">
+                Folder mungkin telah dipindahkan ke Sampah atau tautan berbagi sudah tidak tersedia. Hubungi pengirim tautan untuk URL terbaru.
+              </p>
+            </div>
           </div>
         ) : expired ? (
-          <div className="max-w-md mx-auto bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-8 text-center space-y-3">
-            <CalendarClock className="w-8 h-8 mx-auto text-amber-500" />
-            <h1 className="text-base font-semibold">Tautan Sudah Kedaluwarsa</h1>
-            <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-              Masa aktif tautan untuk folder <span className="font-medium">{folder.name}</span> telah berakhir. Hubungi pemilik galeri untuk memperpanjang akses.
-            </p>
+          <div className="flex-1 min-h-[calc(100dvh-8.5rem)] flex items-center justify-center py-4">
+            <div className="w-full max-w-[420px] bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-7 sm:p-8 text-center space-y-3 shadow-[0_20px_50px_-15px_rgba(17,24,39,0.08)] dark:shadow-[0_24px_60px_-15px_rgba(0,0,0,0.65)]">
+              <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400">
+                <CalendarClock className="w-5 h-5" />
+              </div>
+              <h1 className="text-lg font-semibold tracking-tight">Tautan Sudah Kedaluwarsa</h1>
+              <p className="text-xs sm:text-[13px] leading-relaxed text-[#6B7280] dark:text-[#71717A]">
+                Masa aktif tautan untuk folder{' '}
+                <span className="font-medium text-[#111827] dark:text-[#F4F4F5]">{folder.name}</span>{' '}
+                telah berakhir. Hubungi pemilik galeri untuk memperpanjang akses.
+              </p>
+            </div>
           </div>
         ) : folder.status === 'private' && !unlocked ? (
-          <div className="max-w-md mx-auto bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-8 text-center space-y-3">
-            <Lock className="w-8 h-8 mx-auto text-[#6B7280]" />
-            <h1 className="text-base font-semibold">Folder Bersifat Privat</h1>
-            <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-              Pemilik belum membuka akses publik untuk folder <span className="font-medium">{folder.name}</span>.
-            </p>
-          </div>
-        ) : !unlocked ? (
-          <div className="max-w-md mx-auto bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 sm:p-8 space-y-5">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+          <div className="flex-1 min-h-[calc(100dvh-8.5rem)] flex items-center justify-center py-4">
+            <div className="w-full max-w-[420px] bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-7 sm:p-8 text-center space-y-3 shadow-[0_20px_50px_-15px_rgba(17,24,39,0.08)] dark:shadow-[0_24px_60px_-15px_rgba(0,0,0,0.65)]">
+              <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-zinc-100 dark:bg-zinc-900 border border-[#E6E8EC] dark:border-[#232329] text-[#6B7280] dark:text-[#A1A1AA]">
                 <Lock className="w-5 h-5" />
               </div>
-              <div>
-                <h1 className="text-base font-semibold">{folder.name}</h1>
-                <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-                  Folder dilindungi kata sandi
-                </p>
-              </div>
+              <h1 className="text-lg font-semibold tracking-tight">Folder Bersifat Privat</h1>
+              <p className="text-xs sm:text-[13px] leading-relaxed text-[#6B7280] dark:text-[#71717A]">
+                Pemilik belum membuka akses publik untuk folder{' '}
+                <span className="font-medium text-[#111827] dark:text-[#F4F4F5]">{folder.name}</span>.
+              </p>
+            </div>
+          </div>
+        ) : !unlocked ? (
+          <div className="flex-1 min-h-[calc(100dvh-8.5rem)] flex items-center justify-center py-4 sm:py-8 relative">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+            >
+              <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full bg-[#4F46E5]/[0.06] dark:bg-[#4F46E5]/[0.11] blur-3xl" />
             </div>
 
-            <form onSubmit={handleUnlock} className="space-y-4">
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Masukkan kata sandi folder..."
-                  className="w-full px-3.5 py-2.5 pr-10 text-sm font-mono rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] focus:outline-none focus:border-[#4F46E5]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6B7280] cursor-pointer"
-                  aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+            <div className="relative w-full max-w-[420px] bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl shadow-[0_20px_50px_-15px_rgba(17,24,39,0.08)] dark:shadow-[0_24px_60px_-15px_rgba(0,0,0,0.65)] overflow-hidden">
+              <div className="px-6 pt-7 pb-6 sm:px-8 sm:pt-8 border-b border-[#E6E8EC] dark:border-[#232329] text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-amber-500/10 dark:bg-amber-400/10 border border-amber-500/20 text-amber-600 dark:text-amber-400">
+                  <Lock className="w-5 h-5" />
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium tracking-wider uppercase text-[#6B7280] dark:text-[#71717A]">
+                    {(folder.ownerName || effectiveSettings.workspaceName)} · Galeri Terproteksi
+                  </p>
+                  <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5] [text-wrap:balance]">
+                    {folder.name}
+                  </h1>
+                  {folder.description && (
+                    <p className="text-xs sm:text-[13px] text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed line-clamp-2 pt-0.5">
+                      {folder.description}
+                    </p>
+                  )}
+                </div>
+
+                {((typeof folder.firestorePhotoCount === 'number' && folder.firestorePhotoCount > 0) ||
+                  folder.expiresAt) && (
+                  <div className="pt-0.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A]">
+                    {typeof folder.firestorePhotoCount === 'number' &&
+                      folder.firestorePhotoCount > 0 && (
+                        <span>{folder.firestorePhotoCount} foto</span>
+                      )}
+                    {typeof folder.firestorePhotoCount === 'number' &&
+                      folder.firestorePhotoCount > 0 &&
+                      folder.expiresAt && <span>·</span>}
+                    {folder.expiresAt && (
+                      <span>
+                        Berlaku s.d.{' '}
+                        {new Date(folder.expiresAt).toLocaleDateString('id-ID', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {pinError && (
-                <p className="text-xs text-[#BE123C] dark:text-[#FDA4AF]">{pinError}</p>
-              )}
+              <form onSubmit={handleUnlock} className="px-6 py-6 sm:px-8 sm:py-7 space-y-5">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="folder-pin-input"
+                      className="text-xs font-medium text-[#111827] dark:text-[#F4F4F5]"
+                    >
+                      Kata Sandi Folder (Angka)
+                    </label>
+                    <span className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A]">
+                      {passwordInput.length > 0 ? `${passwordInput.length} digit` : 'Hanya 0–9'}
+                    </span>
+                  </div>
 
-              <button
-                type="submit"
-                disabled={verifying}
-                className="w-full py-2.5 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                {verifying ? 'Memverifikasi...' : 'Buka Galeri Folder'}
-              </button>
-            </form>
+                  <div className="relative">
+                    <KeyRound
+                      className="w-4 h-4 text-[#6B7280] dark:text-[#71717A] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="folder-pin-input"
+                      type={showPassword ? 'tel' : 'password'}
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      autoComplete="off"
+                      autoFocus
+                      maxLength={16}
+                      value={passwordInput}
+                      onChange={(e) => {
+                        const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 16);
+                        setPasswordInput(digitsOnly);
+                        if (pinError) setPinError(null);
+                      }}
+                      placeholder="Masukkan PIN angka..."
+                      aria-invalid={Boolean(pinError)}
+                      className={`w-full h-12 pl-10 pr-12 font-mono tabular-nums rounded-xl bg-[#F8F9FA] dark:bg-[#0A0A0B] border text-[#111827] dark:text-[#F4F4F5] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal placeholder:text-[#6B7280]/80 dark:placeholder:text-[#71717A]/80 focus:outline-none focus:ring-2 transition-colors ${
+                        passwordInput.length > 0 ? 'text-base tracking-[0.22em]' : 'text-sm'
+                      } ${
+                        pinError
+                          ? 'border-rose-500/70 focus:border-rose-500 focus:ring-rose-500/15'
+                          : 'border-[#E6E8EC] dark:border-[#232329] focus:border-[#4F46E5] dark:focus:border-[#6366F1] focus:ring-[#4F46E5]/15'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors cursor-pointer"
+                      aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {pinError && (
+                  <p
+                    role="alert"
+                    className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/60 text-xs text-[#BE123C] dark:text-[#FDA4AF]"
+                  >
+                    {pinError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={verifying || passwordInput.length === 0}
+                  className="w-full h-12 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-sm font-medium transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {verifying ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Memverifikasi...</span>
+                    </>
+                  ) : (
+                    <span>Buka Galeri Folder</span>
+                  )}
+                </button>
+
+                <div className="pt-1 flex items-center justify-center gap-1.5 text-[11px] text-[#6B7280] dark:text-[#71717A] text-center">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Masukkan kode angka dari fotografer untuk melihat foto</span>
+                </div>
+              </form>
+            </div>
           </div>
         ) : (
           <div className="space-y-6">
@@ -828,8 +1005,9 @@ export function PublicShareView({
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-medium truncate">{item.title}</p>
-                          <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A]">
+                          <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate">
                             {item.dimensions} · {item.sizeMb.toFixed(2)} MB
+                            {formatExifLine(item.exif) ? ` · ${formatExifLine(item.exif)}` : ''}
                           </p>
                         </div>
                       </div>
@@ -975,112 +1153,215 @@ export function PublicShareView({
         )}
       </main>
 
-      {/* Public Lightbox with Prev/Next, Keyboard Nav, Proofing & ProtectedImage */}
-      {lightboxItem && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Pratinjau ${lightboxItem.title}`}
-          onClick={() => setLightboxItem(null)}
-        >
+      {/* Public Lightbox with Prev/Next, Keyboard Nav, Proofing & EXIF Metadata */}
+      {lightboxItem && (() => {
+        const effectiveExif = mergeExifSummaries(lightboxItem.exif, inspectedExif);
+        const exifLine = formatExifLine(effectiveExif);
+        const cameraText = [effectiveExif.make, effectiveExif.model].filter(Boolean).join(' · ');
+        const hasGps =
+          typeof effectiveExif.gpsLatitude === 'number' &&
+          typeof effectiveExif.gpsLongitude === 'number';
+        const exifItems: { label: string; value: string }[] = [
+          cameraText ? { label: 'Kamera', value: cameraText } : null,
+          effectiveExif.lens ? { label: 'Lensa', value: effectiveExif.lens } : null,
+          effectiveExif.focalLength ? { label: 'Fokal', value: effectiveExif.focalLength } : null,
+          effectiveExif.aperture ? { label: 'Bukaan', value: effectiveExif.aperture } : null,
+          effectiveExif.shutterSpeed ? { label: 'Shutter', value: effectiveExif.shutterSpeed } : null,
+          typeof effectiveExif.iso === 'number'
+            ? { label: 'ISO', value: `ISO ${effectiveExif.iso}` }
+            : null,
+          effectiveExif.dateTimeOriginal
+            ? { label: 'Tanggal', value: effectiveExif.dateTimeOriginal }
+            : null,
+          effectiveExif.colorSpace
+            ? { label: 'Warna', value: effectiveExif.colorSpace }
+            : null,
+          effectiveExif.artist ? { label: 'Fotografer', value: effectiveExif.artist } : null,
+        ].filter((v): v is { label: string; value: string } => Boolean(v));
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-4xl w-full bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl overflow-hidden shadow-2xl"
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Pratinjau ${lightboxItem.title}`}
+            onClick={() => setLightboxItem(null)}
           >
-            <div className="bg-[#0A0A0B] flex items-center justify-center max-h-[75dvh] min-h-[260px] overflow-hidden relative">
-              {lightboxItem.telegramFileId || lightboxItem.thumbTelegramFileId ? (
-                <ProtectedImage
-                  photoId={lightboxItem.id}
-                  telegramFileId={lightboxItem.telegramFileId}
-                  thumbTelegramFileId={lightboxItem.thumbTelegramFileId}
-                  assetUrl={lightboxItem.url.startsWith('/api/') ? undefined : lightboxItem.url}
-                  alt={lightboxItem.title}
-                  className="max-w-full max-h-[75dvh] object-contain"
-                />
-              ) : (
-                <img
-                  src={lightboxItem.url}
-                  alt={lightboxItem.title}
-                  referrerPolicy="no-referrer"
-                  className="max-w-full max-h-[75dvh] object-contain"
-                />
-              )}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-4xl w-full max-h-[94dvh] flex flex-col bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl overflow-hidden shadow-2xl"
+            >
+              <div className="bg-[#0A0A0B] flex items-center justify-center max-h-[66dvh] min-h-[240px] overflow-hidden relative shrink-0">
+                {lightboxItem.telegramFileId || lightboxItem.thumbTelegramFileId ? (
+                  <ProtectedImage
+                    photoId={lightboxItem.id}
+                    telegramFileId={lightboxItem.telegramFileId}
+                    thumbTelegramFileId={lightboxItem.thumbTelegramFileId}
+                    assetUrl={lightboxItem.url.startsWith('/api/') ? undefined : lightboxItem.url}
+                    alt={lightboxItem.title}
+                    className="max-w-full max-h-[66dvh] object-contain"
+                  />
+                ) : (
+                  <img
+                    src={lightboxItem.url}
+                    alt={lightboxItem.title}
+                    referrerPolicy="no-referrer"
+                    className="max-w-full max-h-[66dvh] object-contain"
+                  />
+                )}
 
-              {prevLightboxItem && (
-                <button
-                  type="button"
-                  onClick={() => setLightboxItem(prevLightboxItem)}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
-                  aria-label="Foto sebelumnya"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-              )}
-              {nextLightboxItem && (
-                <button
-                  type="button"
-                  onClick={() => setLightboxItem(nextLightboxItem)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
-                  aria-label="Foto berikutnya"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              )}
+                {prevLightboxItem && (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxItem(prevLightboxItem)}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
+                    aria-label="Foto sebelumnya"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                )}
+                {nextLightboxItem && (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxItem(nextLightboxItem)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
+                    aria-label="Foto berikutnya"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                )}
 
-              {effectiveSettings.autoWatermark && (
-                <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded bg-black/55 text-xs text-white/85 pointer-events-none">
-                  {effectiveSettings.workspaceName}
-                </span>
-              )}
-            </div>
-            <div className="p-4 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold truncate">{lightboxItem.title}</p>
-                <p className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A]">
-                  {lightboxItem.dimensions} · {lightboxItem.sizeMb.toFixed(2)} MB
-                </p>
+                {effectiveSettings.autoWatermark && (
+                  <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded bg-black/55 text-xs text-white/85 pointer-events-none">
+                    {effectiveSettings.workspaceName}
+                  </span>
+                )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {allowProofing && (
-                  <button
-                    type="button"
-                    onClick={() => toggleFavorite(lightboxItem.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
-                      favoriteIds.has(lightboxItem.id)
-                        ? 'bg-rose-600 text-white border-rose-600'
-                        : 'border-[#E6E8EC] dark:border-[#232329]'
-                    }`}
-                  >
-                    <Heart className={`w-3.5 h-3.5 ${favoriteIds.has(lightboxItem.id) ? 'fill-white' : ''}`} />
-                    <span className="hidden sm:inline">
-                      {favoriteIds.has(lightboxItem.id) ? 'Difavoritkan' : 'Favorit'}
-                    </span>
-                  </button>
+
+              <div className="overflow-y-auto">
+                <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold truncate">{lightboxItem.title}</p>
+                    <p className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] mt-0.5">
+                      {lightboxItem.originalFilename ? `${lightboxItem.originalFilename} · ` : ''}
+                      {lightboxItem.dimensions} · {lightboxItem.sizeMb.toFixed(2)} MB
+                    </p>
+                    {exifLine && (
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#4F46E5] dark:text-[#818CF8] mt-1">
+                        <Camera className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{exifLine}</span>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowExifDetail((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F8F9FA] dark:hover:bg-white/5 cursor-pointer"
+                      aria-expanded={showExifDetail}
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#4F46E5] dark:text-[#6366F1]" />
+                      <span className="hidden sm:inline">EXIF</span>
+                      {showExifDetail ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    {allowProofing && (
+                      <button
+                        type="button"
+                        onClick={() => toggleFavorite(lightboxItem.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                          favoriteIds.has(lightboxItem.id)
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'border-[#E6E8EC] dark:border-[#232329]'
+                        }`}
+                      >
+                        <Heart className={`w-3.5 h-3.5 ${favoriteIds.has(lightboxItem.id) ? 'fill-white' : ''}`} />
+                        <span className="hidden sm:inline">
+                          {favoriteIds.has(lightboxItem.id) ? 'Difavoritkan' : 'Favorit'}
+                        </span>
+                      </button>
+                    )}
+                    {effectiveSettings.allowOriginalDownload && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadOne({ ...lightboxItem, exif: effectiveExif })}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#4F46E5] text-white cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Unduh</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setLightboxItem(null)}
+                      className="p-2 rounded-lg border border-[#E6E8EC] dark:border-[#232329] cursor-pointer"
+                      aria-label="Tutup pratinjau"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {showExifDetail && (
+                  <div className="px-4 pb-4 pt-2.5 border-t border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B]">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-semibold text-[#111827] dark:text-[#F4F4F5] inline-flex items-center gap-1.5">
+                        <Camera className="w-3.5 h-3.5 text-[#4F46E5] dark:text-[#6366F1]" />
+                        <span>Metadata EXIF Foto</span>
+                      </span>
+                      {inspectingExif && (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-[#6B7280] dark:text-[#71717A]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>Memindai berkas...</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {exifItems.length > 0 || hasGps ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                        {exifItems.map((entry) => (
+                          <div
+                            key={entry.label}
+                            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329]"
+                          >
+                            <p className="text-[10px] text-[#6B7280] dark:text-[#71717A]">
+                              {entry.label}
+                            </p>
+                            <p className="text-[11px] font-mono tabular-nums font-medium text-[#111827] dark:text-[#F4F4F5] truncate">
+                              {entry.value}
+                            </p>
+                          </div>
+                        ))}
+                        {hasGps && (
+                          <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329]">
+                            <p className="text-[10px] text-[#6B7280] dark:text-[#71717A] inline-flex items-center gap-1">
+                              <MapPin className="w-2.5 h-2.5" />
+                              <span>Koordinat GPS</span>
+                            </p>
+                            <p className="text-[11px] font-mono tabular-nums font-medium text-[#4F46E5] dark:text-[#818CF8] truncate">
+                              {effectiveExif.gpsLatitude?.toFixed(5)}, {effectiveExif.gpsLongitude?.toFixed(5)}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">
+                        {inspectingExif
+                          ? 'Memeriksa metadata EXIF tertanam pada berkas foto...'
+                          : 'Tag EXIF kamera (Make/Model/ISO) tidak tersedia pada berkas asli.'}
+                      </p>
+                    )}
+                  </div>
                 )}
-                {effectiveSettings.allowOriginalDownload && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadOne(lightboxItem)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#4F46E5] text-white cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Unduh</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLightboxItem(null)}
-                  className="p-2 rounded-lg border border-[#E6E8EC] dark:border-[#232329] cursor-pointer"
-                  aria-label="Tutup pratinjau"
-                >
-                  <X className="w-4 h-4" />
-                </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Client Proofing Submit Modal */}
       {proofingModalOpen && (

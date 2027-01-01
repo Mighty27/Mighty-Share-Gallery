@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { FolderPlus, ShieldCheck, X } from 'lucide-react';
+import { Eye, EyeOff, FolderPlus, ShieldCheck, X } from 'lucide-react';
 import { slugifyWorkspaceName } from '../services/workspaceService';
 import type { Folder, FolderStatus } from '../types';
 
@@ -38,6 +38,7 @@ export function FolderCreateEditModal({
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<FolderStatus>('protected');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [expiryDate, setExpiryDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,12 +102,16 @@ export function FolderCreateEditModal({
     const needsNewPass =
       status === 'protected' && (!editingFolder || editingFolder.status !== 'protected');
 
-    if (needsNewPass && (password.trim().length < 4 || password.trim().length > 16)) {
-      setError('Kata sandi folder wajib diisi (4–16 karakter).');
+    if (needsNewPass && !/^\d{4,16}$/.test(password.trim())) {
+      setError('PIN akses folder wajib berupa angka 4–16 digit.');
       return;
     }
-    if (status === 'protected' && password.trim().length > 0 && password.trim().length < 4) {
-      setError('Kata sandi baru minimal 4 karakter.');
+    if (
+      status === 'protected' &&
+      password.trim().length > 0 &&
+      !/^\d{4,16}$/.test(password.trim())
+    ) {
+      setError('PIN akses baru wajib berupa angka 4–16 digit.');
       return;
     }
 
@@ -270,18 +275,31 @@ export function FolderCreateEditModal({
                 className="block text-xs font-medium text-[#111827] dark:text-[#F4F4F5] mb-1.5"
               >
                 {editingFolder?.status === 'protected'
-                  ? 'Kata Sandi Baru (kosongkan jika tetap)'
-                  : 'Kata Sandi Akses (4–16 karakter)'}
+                  ? 'PIN Angka Baru (kosongkan jika tetap)'
+                  : 'Kata Sandi Angka / PIN (4–16 digit)'}
               </label>
-              <input
-                id="prd-folder-pass"
-                type="text"
-                maxLength={16}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mis. senja2026"
-                className="w-full px-3.5 py-2 text-sm font-mono rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] dark:focus:border-[#6366F1]"
-              />
+              <div className="relative">
+                <input
+                  id="prd-folder-pass"
+                  type={showPassword ? 'tel' : 'password'}
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="off"
+                  maxLength={16}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value.replace(/\D/g, '').slice(0, 16))}
+                  placeholder="Mis. 202608"
+                  className="w-full px-3.5 py-2 pr-10 text-sm font-mono tabular-nums rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] dark:focus:border-[#6366F1]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6B7280] hover:text-[#111827] dark:hover:text-[#F4F4F5] cursor-pointer"
+                  aria-label={showPassword ? 'Sembunyikan PIN' : 'Tampilkan PIN'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
           )}
 

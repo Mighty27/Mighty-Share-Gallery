@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { FolderPlus, ImagePlus, Trash2, UploadCloud, X } from 'lucide-react';
-import type { Folder } from '../types';
+import { Camera, FolderPlus, ImagePlus, Trash2, UploadCloud, X } from 'lucide-react';
+import { formatExifLine, type ExifSummary, type Folder } from '../types';
+import {
+  extractExifFromBytes,
+  injectExifBrowser,
+  RAW_EXT_SET,
+} from '../utils/clientConverter';
 
 const ACCEPT_MEDIA_TYPES =
   'image/*,.dng,.cr2,.cr3,.nef,.nrw,.arw,.srf,.sr2,.raf,.orf,.rw2,.rwl,.pef,.srw,.3fr,.raw,.heic,.heif,.webp,.png,.jpg,.jpeg';
@@ -13,6 +18,9 @@ export interface StagedDemoMediaFile {
   dimensions: string;
   sizeMb: number;
   mimeType: string;
+  originalFormat: string;
+  wasRaw: boolean;
+  exif: ExifSummary;
 }
 
 interface MediaUploadDropModalProps {
@@ -24,26 +32,34 @@ interface MediaUploadDropModalProps {
   onUploadFiles: (targetFolderId: string, items: StagedDemoMediaFile[]) => Promise<void> | void;
 }
 
-async function readImageDimensions(url: string): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        resolve(`${img.naturalWidth}×${img.naturalHeight}`);
-      } else {
-        resolve('Resolusi Penuh');
-      }
-    };
-    img.onerror = () => resolve('Resolusi Penuh');
-    img.src = url;
-  });
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = [];
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + step)));
+  }
+  return btoa(chunks.join(''));
 }
 
-async function fileToCompactDataUrl(file: File, maxDim = 1600): Promise<string> {
+async function prepareDemoMediaFile(file: File, maxDim = 1600): Promise<{
+  previewUrl: string;
+  dimensions: string;
+  exif: ExifSummary;
+  originalFormat: string;
+  wasRaw: boolean;
+}> {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const wasRaw = RAW_EXT_SET.has(ext);
+  const originalFormat = (ext || 'IMG').toUpperCase();
+
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const { summary: exif, rawTags } = await extractExifFromBytes(rawBytes);
+
   const objectUrl = URL.createObjectURL(file);
   try {
     const bmp = await createImageBitmap(file);
     try {
+      const origDims = `${bmp.width}×${bmp.height}`;
       const longest = Math.max(bmp.width, bmp.height, 1);
       const scale = Math.min(1, maxDim / longest);
       const w = Math.max(1, Math.round(bmp.width * scale));
@@ -52,23 +68,60 @@ async function fileToCompactDataUrl(file: File, maxDim = 1600): Promise<string> 
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
-      if (!ctx) return objectUrl;
+      if (!ctx) {
+        return {
+          previewUrl: objectUrl,
+          dimensions: origDims,
+          exif,
+          originalFormat,
+          wasRaw,
+        };
+      }
       ctx.drawImage(bmp, 0, 0, w, h);
-      return canvas.toDataURL('image/jpeg', 0.86);
+      const encodedBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
+      );
+      if (!encodedBlob) {
+        return {
+          previewUrl: canvas.toDataURL('image/jpeg', 0.86),
+          dimensions: origDims,
+          exif,
+          originalFormat,
+          wasRaw,
+        };
+      }
+      const jpegBytes = new Uint8Array(await encodedBlob.arrayBuffer());
+      const withExif = injectExifBrowser(jpegBytes, rawTags, bmp.width, bmp.height, {
+        fallbackDateIso: file.lastModified ? new Date(file.lastModified).toISOString() : undefined,
+        software: 'Mighty Share Gallery',
+      });
+      const previewUrl = `data:image/jpeg;base64,${uint8ToBase64(withExif.bytes)}`;
+      return {
+        previewUrl,
+        dimensions: origDims,
+        exif,
+        originalFormat,
+        wasRaw,
+      };
     } finally {
       bmp.close();
       URL.revokeObjectURL(objectUrl);
     }
   } catch {
-    return new Promise((resolve) => {
+    URL.revokeObjectURL(objectUrl);
+    const dataUrl = await new Promise<string>((resolve) => {
       const reader = new FileReader();
-      reader.onload = () => {
-        URL.revokeObjectURL(objectUrl);
-        resolve(typeof reader.result === 'string' ? reader.result : objectUrl);
-      };
-      reader.onerror = () => resolve(objectUrl);
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
       reader.readAsDataURL(file);
     });
+    return {
+      previewUrl: dataUrl,
+      dimensions: 'Resolusi Penuh',
+      exif,
+      originalFormat,
+      wasRaw,
+    };
   }
 }
 
@@ -119,18 +172,20 @@ export function MediaUploadDropModal({
 
     const prepared: StagedDemoMediaFile[] = [];
     for (const file of incoming) {
-      const previewUrl = await fileToCompactDataUrl(file);
-      const dimensions = await readImageDimensions(previewUrl);
+      const info = await prepareDemoMediaFile(file);
       const cleanTitle =
         file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || file.name;
       prepared.push({
         localId: `${file.name}-${file.size}-${Math.random().toString(16).slice(2, 7)}`,
         file,
         title: cleanTitle,
-        previewUrl,
-        dimensions,
+        previewUrl: info.previewUrl,
+        dimensions: info.dimensions,
         sizeMb: Number(Math.max(0.05, file.size / (1024 * 1024)).toFixed(2)),
-        mimeType: file.type || 'image/jpeg',
+        mimeType: 'image/jpeg',
+        originalFormat: info.originalFormat,
+        wasRaw: info.wasRaw,
+        exif: info.exif,
       });
     }
 
@@ -191,7 +246,7 @@ export function MediaUploadDropModal({
                 Unggah Media ke Workspace
               </h2>
               <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">
-                Pratinjau instan, auto-fill judul, serta deteksi dimensi &amp; ukuran file
+                Pratinjau instan, auto-fill judul, deteksi dimensi, dan preservasi EXIF
               </p>
             </div>
           </div>
@@ -290,7 +345,7 @@ export function MediaUploadDropModal({
                   Seret file foto ke sini atau klik untuk memilih
                 </p>
                 <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-1">
-                  Mendukung JPG, PNG, WebP, HEIC, serta file RAW hingga 100 file sekaligus.
+                  Mendukung JPG, PNG, WebP, HEIC, serta file RAW hingga 100 file sekaligus dengan metadata EXIF tetap terjaga.
                 </p>
               </>
             )}
@@ -307,40 +362,49 @@ export function MediaUploadDropModal({
 
           {staged.length > 0 && (
             <div className="divide-y divide-[#E6E8EC] dark:divide-[#232329] border border-[#E6E8EC] dark:border-[#232329] rounded-xl overflow-hidden bg-white dark:bg-[#0A0A0B]">
-              {staged.map((item, idx) => (
-                <div key={item.localId} className="p-3 flex items-center gap-3">
-                  <img
-                    src={item.previewUrl}
-                    alt={item.title}
-                    className="w-12 h-12 rounded-lg object-cover bg-[#F3F4F6] dark:bg-[#18181C] shrink-0"
-                  />
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <input
-                      type="text"
-                      value={item.title}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setStaged((prev) =>
-                          prev.map((row, i) => (i === idx ? { ...row, title: val } : row))
-                        );
-                      }}
-                      className="w-full px-2.5 py-1 text-xs font-medium rounded-md bg-[#F8F9FA] dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+              {staged.map((item, idx) => {
+                const exifText = formatExifLine(item.exif);
+                return (
+                  <div key={item.localId} className="p-3 flex items-center gap-3">
+                    <img
+                      src={item.previewUrl}
+                      alt={item.title}
+                      className="w-12 h-12 rounded-lg object-cover bg-[#F3F4F6] dark:bg-[#18181C] shrink-0"
                     />
-                    <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A]">
-                      {item.dimensions} · {item.sizeMb.toFixed(2)} MB
-                    </p>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <input
+                        type="text"
+                        value={item.title}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setStaged((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, title: val } : row))
+                          );
+                        }}
+                        className="w-full px-2.5 py-1 text-xs font-medium rounded-md bg-[#F8F9FA] dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                      />
+                      <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate">
+                        {item.dimensions} · {item.sizeMb.toFixed(2)} MB · {item.originalFormat}
+                      </p>
+                      {exifText && (
+                        <p className="inline-flex items-center gap-1 text-[10px] font-mono text-[#4F46E5] dark:text-[#818CF8] truncate max-w-full">
+                          <Camera className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{exifText}</span>
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setStaged((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#BE123C] dark:text-[#71717A] dark:hover:text-[#FDA4AF] cursor-pointer"
+                      aria-label={`Hapus ${item.title}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => setStaged((prev) => prev.filter((_, i) => i !== idx))}
-                    className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#BE123C] dark:text-[#71717A] dark:hover:text-[#FDA4AF] cursor-pointer"
-                    aria-label={`Hapus ${item.title}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

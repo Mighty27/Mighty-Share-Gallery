@@ -167,8 +167,8 @@ export function UploadModal({
       setErrorMsg('Nama folder baru minimal 2 karakter.');
       return;
     }
-    if (!newFolderPublic && (newFolderPin.trim().length < 4 || newFolderPin.trim().length > 16)) {
-      setErrorMsg('Kata sandi folder wajib 4 hingga 16 karakter.');
+    if (!newFolderPublic && !/^\d{4,16}$/.test(newFolderPin.trim())) {
+      setErrorMsg('PIN folder wajib berupa angka 4 hingga 16 digit.');
       return;
     }
     setSavingFolder(true);
@@ -551,12 +551,17 @@ export function UploadModal({
                 </div>
                 {!newFolderPublic && (
                   <input
-                    type="text"
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="off"
                     maxLength={16}
                     value={newFolderPin}
-                    onChange={(e) => setNewFolderPin(e.target.value)}
-                    placeholder="Kata sandi folder (4–16 karakter)"
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] rounded-lg focus:outline-none focus:border-[#4F46E5] dark:focus:border-[#6366F1]"
+                    onChange={(e) =>
+                      setNewFolderPin(e.target.value.replace(/\D/g, '').slice(0, 16))
+                    }
+                    placeholder="PIN angka folder (4–16 digit)"
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] rounded-lg focus:outline-none focus:border-[#4F46E5] dark:focus:border-[#6366F1]"
                   />
                 )}
                 <div className="flex justify-end">

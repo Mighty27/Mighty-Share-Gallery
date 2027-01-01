@@ -1,16 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Download,
   FolderInput,
   ImagePlus,
+  Loader2,
+  MapPin,
   Tag,
   Trash2,
   X,
 } from 'lucide-react';
-import { formatExifLine, type Folder, type MediaItem } from '../types';
+import { formatExifLine, type ExifSummary, type Folder, type MediaItem } from '../types';
+import {
+  hasCameraExif,
+  inspectExifFromBlob,
+  mergeExifSummaries,
+} from '../utils/clientConverter';
 import { ProtectedImage } from './ProtectedImage';
 
 interface MediaLightboxModalProps {
@@ -24,6 +32,24 @@ interface MediaLightboxModalProps {
   onMoveMediaToTrash: (item: MediaItem) => Promise<void> | void;
   onUpdateMediaDetails: (item: MediaItem, patch: { title: string; tags: string[] }) => Promise<void> | void;
   onSetAsFolderCover: (item: MediaItem) => Promise<void> | void;
+}
+
+function buildExifRows(exif: ExifSummary): { label: string; value: string; mono?: boolean }[] {
+  const rows: { label: string; value: string; mono?: boolean }[] = [];
+  const cameraText = [exif.make, exif.model].filter(Boolean).join(' · ');
+  if (cameraText) rows.push({ label: 'Kamera', value: cameraText });
+  if (exif.lens) rows.push({ label: 'Lensa', value: exif.lens });
+  if (exif.focalLength) rows.push({ label: 'Panjang Fokus', value: exif.focalLength, mono: true });
+  if (exif.aperture) rows.push({ label: 'Bukaan (Aperture)', value: exif.aperture, mono: true });
+  if (exif.shutterSpeed) rows.push({ label: 'Kecepatan Rana', value: exif.shutterSpeed, mono: true });
+  if (typeof exif.iso === 'number') rows.push({ label: 'ISO', value: `ISO ${exif.iso}`, mono: true });
+  if (exif.dateTimeOriginal) {
+    rows.push({ label: 'Waktu Pemotretan', value: exif.dateTimeOriginal, mono: true });
+  }
+  if (exif.colorSpace) rows.push({ label: 'Ruang Warna', value: exif.colorSpace, mono: true });
+  if (exif.artist) rows.push({ label: 'Fotografer', value: exif.artist });
+  if (exif.copyright) rows.push({ label: 'Hak Cipta', value: exif.copyright });
+  return rows;
 }
 
 export function MediaLightboxModal({
@@ -47,6 +73,9 @@ export function MediaLightboxModal({
   const [moving, setMoving] = useState(false);
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [inspectedExif, setInspectedExif] = useState<ExifSummary | null>(null);
+  const [inspectingExif, setInspectingExif] = useState(false);
+  const exifCacheRef = useRef<Map<string, ExifSummary>>(new Map());
 
   useEffect(() => {
     if (media) {
@@ -56,6 +85,60 @@ export function MediaLightboxModal({
       setSavedMeta(false);
       setConfirmTrash(false);
     }
+  }, [media]);
+
+  // Live fallback EXIF scan from full-resolution JPEG bytes if stored metadata is incomplete
+  useEffect(() => {
+    if (!media) {
+      setInspectedExif(null);
+      setInspectingExif(false);
+      return;
+    }
+
+    const cached = exifCacheRef.current.get(media.id);
+    if (cached) {
+      setInspectedExif(cached);
+      setInspectingExif(false);
+      return;
+    }
+
+    if (hasCameraExif(media.exif) && media.exif?.model) {
+      setInspectedExif(null);
+      setInspectingExif(false);
+      return;
+    }
+
+    const sourceUrl = media.telegramFileId
+      ? `/api/telegram/file/${encodeURIComponent(media.telegramFileId)}`
+      : media.url;
+    if (!sourceUrl) {
+      setInspectedExif(null);
+      setInspectingExif(false);
+      return;
+    }
+
+    let cancelled = false;
+    setInspectingExif(true);
+    setInspectedExif(null);
+
+    fetch(sourceUrl)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then(async (blob) => {
+        if (!blob || cancelled) return;
+        const parsed = await inspectExifFromBlob(blob);
+        if (!cancelled) {
+          exifCacheRef.current.set(media.id, parsed);
+          setInspectedExif(parsed);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setInspectingExif(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [media]);
 
   useEffect(() => {
@@ -76,6 +159,16 @@ export function MediaLightboxModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [media, mediaList, onClose, onSelectMedia]);
+
+  const effectiveExif = useMemo(
+    () => mergeExifSummaries(media?.exif, inspectedExif),
+    [media?.exif, inspectedExif]
+  );
+  const exifRows = useMemo(() => buildExifRows(effectiveExif), [effectiveExif]);
+  const exifLine = useMemo(() => formatExifLine(effectiveExif), [effectiveExif]);
+  const hasGps =
+    typeof effectiveExif.gpsLatitude === 'number' &&
+    typeof effectiveExif.gpsLongitude === 'number';
 
   if (!media) return null;
 
@@ -126,7 +219,7 @@ export function MediaLightboxModal({
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      await onDownloadMedia(media);
+      await onDownloadMedia({ ...media, exif: effectiveExif });
     } finally {
       setDownloading(false);
     }
@@ -145,7 +238,7 @@ export function MediaLightboxModal({
         className="w-full max-w-5xl max-h-[92dvh] bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl shadow-2xl overflow-hidden flex flex-col lg:flex-row"
       >
         {/* Preview Stage */}
-        <div className="flex-1 bg-[#0A0A0B] relative flex items-center justify-center min-h-[260px] sm:min-h-[420px] overflow-hidden">
+        <div className="flex-1 bg-[#0A0A0B] relative flex items-center justify-center min-h-[240px] sm:min-h-[420px] overflow-hidden">
           {media.telegramFileId || media.thumbTelegramFileId ? (
             <ProtectedImage
               photoId={media.id}
@@ -162,6 +255,13 @@ export function MediaLightboxModal({
               referrerPolicy="no-referrer"
               className="max-w-full max-h-[75dvh] object-contain"
             />
+          )}
+
+          {exifLine && (
+            <div className="hidden sm:flex items-center gap-1.5 absolute bottom-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-xs text-[11px] font-mono tabular-nums text-white/95 pointer-events-none">
+              <Camera className="w-3 h-3 text-indigo-300 shrink-0" />
+              <span>{exifLine}</span>
+            </div>
           )}
 
           {prevItem && (
@@ -187,7 +287,7 @@ export function MediaLightboxModal({
         </div>
 
         {/* Metadata & Actions Panel */}
-        <div className="w-full lg:w-80 border-t lg:border-t-0 lg:border-l border-[#E6E8EC] dark:border-[#232329] p-5 flex flex-col justify-between gap-4 overflow-y-auto">
+        <div className="w-full lg:w-84 border-t lg:border-t-0 lg:border-l border-[#E6E8EC] dark:border-[#232329] p-5 flex flex-col justify-between gap-4 overflow-y-auto">
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -253,6 +353,7 @@ export function MediaLightboxModal({
               </button>
             </div>
 
+            {/* File Metadata Card */}
             <div className="p-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-[#6B7280] dark:text-[#71717A]">Dimensi</span>
@@ -278,15 +379,57 @@ export function MediaLightboxModal({
                   {media.downloads}
                 </span>
               </div>
-              {formatExifLine(media.exif) && (
-                <div className="pt-2 border-t border-[#E6E8EC] dark:border-[#232329]">
-                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A] mb-0.5">
-                    EXIF Kamera
-                  </p>
-                  <p className="text-[11px] font-mono text-[#111827] dark:text-[#F4F4F5]">
-                    {formatExifLine(media.exif)}
-                  </p>
+            </div>
+
+            {/* Dedicated EXIF Metadata Card */}
+            <div className="p-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E6E8EC] dark:border-[#232329]">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#111827] dark:text-[#F4F4F5]">
+                  <Camera className="w-3.5 h-3.5 text-[#4F46E5] dark:text-[#6366F1]" />
+                  <span>Data EXIF Kamera</span>
+                </span>
+                {inspectingExif && (
+                  <span className="inline-flex items-center gap-1 text-[10px] text-[#6B7280] dark:text-[#71717A]">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Membaca...</span>
+                  </span>
+                )}
+              </div>
+
+              {exifRows.length > 0 ? (
+                <div className="space-y-1.5">
+                  {exifRows.map((row) => (
+                    <div key={row.label} className="flex items-start justify-between gap-3 text-[11px]">
+                      <span className="text-[#6B7280] dark:text-[#71717A] shrink-0">
+                        {row.label}
+                      </span>
+                      <span
+                        className={`text-right text-[#111827] dark:text-[#F4F4F5] break-words ${
+                          row.mono ? 'font-mono tabular-nums' : 'font-medium'
+                        }`}
+                      >
+                        {row.value}
+                      </span>
+                    </div>
+                  ))}
+                  {hasGps && (
+                    <div className="flex items-center justify-between gap-3 text-[11px] pt-1 border-t border-[#E6E8EC] dark:border-[#232329]">
+                      <span className="inline-flex items-center gap-1 text-[#6B7280] dark:text-[#71717A] shrink-0">
+                        <MapPin className="w-3 h-3" />
+                        <span>Lokasi GPS</span>
+                      </span>
+                      <span className="font-mono tabular-nums text-[#4F46E5] dark:text-[#6366F1] text-right">
+                        {effectiveExif.gpsLatitude?.toFixed(5)}, {effectiveExif.gpsLongitude?.toFixed(5)}
+                      </span>
+                    </div>
+                  )}
                 </div>
+              ) : (
+                <p className="text-[11px] text-[#6B7280] dark:text-[#71717A] leading-relaxed">
+                  {inspectingExif
+                    ? 'Memeriksa metadata EXIF tertanam pada berkas...'
+                    : 'Tag EXIF kamera (Make/Model/ISO) tidak ditemukan pada berkas asli. Saat diunduh, metadata dimensi & ruang warna standar tetap disertakan.'}
+                </p>
               )}
             </div>
 
@@ -334,7 +477,7 @@ export function MediaLightboxModal({
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium rounded-lg bg-[#4F46E5] dark:bg-[#6366F1] text-white hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{downloading ? 'Mengunduh...' : 'Unduh Resolusi Asli'}</span>
+              <span>{downloading ? 'Mengunduh...' : 'Unduh Resolusi Asli (+ EXIF)'}</span>
             </button>
 
             {confirmTrash ? (
