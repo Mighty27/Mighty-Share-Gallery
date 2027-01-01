@@ -699,16 +699,18 @@ async function createThumbnailBlob(
   }
 }
 
-let cachedRuntime: 'node' | 'netlify' | null = null;
+let cachedRuntime: 'node' | 'netlify' | 'vercel' | null = null;
 
-export function setDetectedServerRuntime(runtime: 'node' | 'netlify' | undefined): void {
-  if (runtime === 'node' || runtime === 'netlify') {
+export function setDetectedServerRuntime(
+  runtime: 'node' | 'netlify' | 'vercel' | undefined
+): void {
+  if (runtime === 'node' || runtime === 'netlify' || runtime === 'vercel') {
     cachedRuntime = runtime;
   }
 }
 
 function isRunningOnServerlessHost(): boolean {
-  if (cachedRuntime === 'netlify') return true;
+  if (cachedRuntime === 'netlify' || cachedRuntime === 'vercel') return true;
   if (cachedRuntime === 'node') return false;
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname;
@@ -731,13 +733,13 @@ export async function convertFileToFullQualityJpg(
   file: File,
   maxTargetBytes?: number
 ): Promise<ClientConvertedImage> {
-  const onNetlify = isRunningOnServerlessHost();
-  const effectiveMaxBytes = maxTargetBytes ?? (onNetlify ? 3.8 * 1024 * 1024 : 18 * 1024 * 1024);
+  const onServerless = isRunningOnServerlessHost();
+  const effectiveMaxBytes = maxTargetBytes ?? (onServerless ? 3.8 * 1024 * 1024 : 18 * 1024 * 1024);
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   const wasRaw = RAW_EXT_SET.has(ext);
   const originalFormat = (ext || 'IMG').toUpperCase();
 
-  const canUseServerConvert = !onNetlify || file.size <= 3.5 * 1024 * 1024;
+  const canUseServerConvert = !onServerless;
   if (canUseServerConvert && (wasRaw || ext === 'heic' || ext === 'heif' || ext === 'tif' || ext === 'tiff')) {
     try {
       const fd = new FormData();
@@ -754,7 +756,7 @@ export async function convertFileToFullQualityJpg(
             // ignore
           }
         }
-        if (!onNetlify || blob.size <= effectiveMaxBytes) {
+        if (!onServerless || blob.size <= effectiveMaxBytes) {
           let thumbBlob: Blob | undefined;
           try {
             const bmp = await createImageBitmap(blob);
@@ -821,7 +823,7 @@ export async function convertFileToFullQualityJpg(
   }
 
   try {
-    const encoded = await encodeCanvasAsJpeg(bitmap, effectiveMaxBytes, onNetlify);
+    const encoded = await encodeCanvasAsJpeg(bitmap, effectiveMaxBytes, onServerless);
     const thumbBlob = await createThumbnailBlob(bitmap);
     const withExif = injectExifBrowser(encoded.bytes, rawTags, encoded.width, encoded.height, {
       fallbackDateIso: file.lastModified ? new Date(file.lastModified).toISOString() : undefined,

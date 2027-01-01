@@ -69,7 +69,7 @@ export interface AuthStatus {
   role: 'user' | 'folder' | null;
   user: UserAccount | null;
   unlockedFolderId: string | null;
-  runtime?: 'node' | 'netlify';
+  runtime?: 'node' | 'netlify' | 'vercel';
   telegram: {
     configured: boolean;
     botUsername: string | null;

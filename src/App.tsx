@@ -228,7 +228,7 @@ export default function App() {
   const [fbProofing, setFbProofing] = useState<ProofingSelection[]>([]);
   const [fbActivities, setFbActivities] = useState<ActivityLog[]>([]);
   const [fbLoading, setFbLoading] = useState(false);
-  const [serverRuntime, setServerRuntime] = useState<'node' | 'netlify' | undefined>(undefined);
+  const [serverRuntime, setServerRuntime] = useState<'node' | 'netlify' | 'vercel' | undefined>(undefined);
   const [telegramStatus, setTelegramStatus] = useState<AuthStatus['telegram']>({
     configured: false,
     botUsername: null,

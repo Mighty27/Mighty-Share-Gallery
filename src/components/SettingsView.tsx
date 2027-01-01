@@ -15,7 +15,7 @@ import type { AuthStatus, WorkspaceSettings } from '../types';
 interface SettingsViewProps {
   settings: WorkspaceSettings;
   telegramStatus: AuthStatus['telegram'];
-  serverRuntime?: 'node' | 'netlify';
+  serverRuntime?: 'node' | 'netlify' | 'vercel';
   onSaveSettings: (next: WorkspaceSettings) => void;
 }
 
@@ -289,7 +289,9 @@ export function SettingsView({
           <div className="p-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] space-y-1">
             <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Runtime Backend</p>
             <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">
-              {serverRuntime === 'netlify'
+              {serverRuntime === 'vercel'
+                ? 'Vercel Serverless'
+                : serverRuntime === 'netlify'
                 ? 'Netlify Serverless'
                 : serverRuntime === 'node'
                 ? 'Node.js Express'
