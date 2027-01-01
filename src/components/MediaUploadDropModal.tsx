@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'r
 import { Camera, FolderPlus, ImagePlus, Trash2, UploadCloud, X } from 'lucide-react';
 import { formatExifLine, type ExifSummary, type Folder } from '../types';
 import {
+  convertFileToFullQualityJpg,
   extractExifFromBytes,
   injectExifBrowser,
   RAW_EXT_SET,
@@ -52,6 +53,21 @@ async function prepareDemoMediaFile(file: File, maxDim = 1600): Promise<{
   const wasRaw = RAW_EXT_SET.has(ext);
   const originalFormat = (ext || 'IMG').toUpperCase();
 
+  if (wasRaw) {
+    const converted = await convertFileToFullQualityJpg(file, 2.2 * 1024 * 1024);
+    const bytes = new Uint8Array(await converted.blob.arrayBuffer());
+    return {
+      previewUrl: `data:image/jpeg;base64,${uint8ToBase64(bytes)}`,
+      dimensions:
+        converted.width > 0 && converted.height > 0
+          ? `${converted.width}×${converted.height}`
+          : 'Resolusi Penuh',
+      exif: converted.exif,
+      originalFormat: converted.originalFormat,
+      wasRaw: true,
+    };
+  }
+
   const rawBytes = new Uint8Array(await file.arrayBuffer());
   const { summary: exif, rawTags } = await extractExifFromBytes(rawBytes);
 
@@ -67,42 +83,47 @@ async function prepareDemoMediaFile(file: File, maxDim = 1600): Promise<{
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
+      try {
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          return {
+            previewUrl: objectUrl,
+            dimensions: origDims,
+            exif,
+            originalFormat,
+            wasRaw,
+          };
+        }
+        ctx.drawImage(bmp, 0, 0, w, h);
+        const encodedBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
+        );
+        if (!encodedBlob) {
+          return {
+            previewUrl: canvas.toDataURL('image/jpeg', 0.86),
+            dimensions: origDims,
+            exif,
+            originalFormat,
+            wasRaw,
+          };
+        }
+        const jpegBytes = new Uint8Array(await encodedBlob.arrayBuffer());
+        const withExif = injectExifBrowser(jpegBytes, rawTags, bmp.width, bmp.height, {
+          fallbackDateIso: file.lastModified ? new Date(file.lastModified).toISOString() : undefined,
+          software: 'Mighty Share Gallery',
+        });
+        const previewUrl = `data:image/jpeg;base64,${uint8ToBase64(withExif.bytes)}`;
         return {
-          previewUrl: objectUrl,
+          previewUrl,
           dimensions: origDims,
           exif,
           originalFormat,
           wasRaw,
         };
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
-      ctx.drawImage(bmp, 0, 0, w, h);
-      const encodedBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
-      );
-      if (!encodedBlob) {
-        return {
-          previewUrl: canvas.toDataURL('image/jpeg', 0.86),
-          dimensions: origDims,
-          exif,
-          originalFormat,
-          wasRaw,
-        };
-      }
-      const jpegBytes = new Uint8Array(await encodedBlob.arrayBuffer());
-      const withExif = injectExifBrowser(jpegBytes, rawTags, bmp.width, bmp.height, {
-        fallbackDateIso: file.lastModified ? new Date(file.lastModified).toISOString() : undefined,
-        software: 'Mighty Share Gallery',
-      });
-      const previewUrl = `data:image/jpeg;base64,${uint8ToBase64(withExif.bytes)}`;
-      return {
-        previewUrl,
-        dimensions: origDims,
-        exif,
-        originalFormat,
-        wasRaw,
-      };
     } finally {
       bmp.close();
       URL.revokeObjectURL(objectUrl);

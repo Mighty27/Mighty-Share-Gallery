@@ -969,38 +969,71 @@ export async function convertFileToFullQualityJpg(
     }
   }
 
-  const arrayBuffer = await file.arrayBuffer();
-  const rawBytes = new Uint8Array(arrayBuffer);
-  const initialExif = await extractExifFromBytes(rawBytes);
-  let exifSummary = initialExif.summary;
-  let rawTags = initialExif.rawTags;
+  const prepared = await (async (): Promise<{
+    exifSummary: ExifSummary;
+    rawTags: Record<string, unknown>;
+    directResult?: ClientConvertedImage;
+    candidates?: Uint8Array[];
+    sourceBytes?: Uint8Array;
+  }> => {
+    const rawBytes = new Uint8Array(await file.arrayBuffer());
+    const initialExif = await extractExifFromBytes(rawBytes);
+    const exifSummary = initialExif.summary;
+    const rawTags = initialExif.rawTags;
 
-  // If already a standard JPEG within size limits, preserve 100% original bytes & EXIF untouched
-  if (!wasRaw && (ext === 'jpg' || ext === 'jpeg') && rawBytes.length <= effectiveMaxBytes) {
-    try {
-      const probeBitmap = await decodeImageBitmapFromBytes(rawBytes, 'image/jpeg');
-      const width = probeBitmap.width;
-      const height = probeBitmap.height;
-      const thumbBlob = await createThumbnailBlob(probeBitmap);
-      probeBitmap.close();
-      return {
-        blob: new Blob([rawBytes], { type: 'image/jpeg' }),
-        thumbBlob,
-        width,
-        height,
-        originalFormat,
-        wasRaw: false,
-        metadataPreserved: hasCameraExif(exifSummary),
-        exif: exifSummary,
-      };
-    } catch {
-      // Fall through to canvas decode if needed
+    // If already a standard JPEG within size limits, preserve 100% original bytes & EXIF untouched
+    if (!wasRaw && (ext === 'jpg' || ext === 'jpeg') && rawBytes.length <= effectiveMaxBytes) {
+      try {
+        const probeBitmap = await decodeImageBitmapFromBytes(rawBytes, 'image/jpeg');
+        const width = probeBitmap.width;
+        const height = probeBitmap.height;
+        const thumbBlob = await createThumbnailBlob(probeBitmap);
+        probeBitmap.close();
+        return {
+          exifSummary,
+          rawTags,
+          directResult: {
+            blob: new Blob([rawBytes], { type: 'image/jpeg' }),
+            thumbBlob,
+            width,
+            height,
+            originalFormat,
+            wasRaw: false,
+            metadataPreserved: hasCameraExif(exifSummary),
+            exif: exifSummary,
+          },
+        };
+      } catch {
+        // Fall through to canvas decode if needed
+      }
     }
+
+    if (wasRaw) {
+      // Slicing candidates copies only the ~2-4MB embedded preview so the 35MB+ RAW buffer can be GC'd right away
+      return {
+        exifSummary,
+        rawTags,
+        candidates: extractEmbeddedJpegCandidates(rawBytes),
+      };
+    }
+
+    return {
+      exifSummary,
+      rawTags,
+      sourceBytes: rawBytes,
+    };
+  })();
+
+  if (prepared.directResult) {
+    return prepared.directResult;
   }
+
+  let exifSummary = prepared.exifSummary;
+  let rawTags = prepared.rawTags;
 
   let bitmap: ImageBitmap | null = null;
   if (wasRaw) {
-    const candidates = extractEmbeddedJpegCandidates(rawBytes);
+    const candidates = prepared.candidates || [];
     for (const candidate of candidates) {
       try {
         bitmap = await decodeImageBitmapFromBytes(candidate, 'image/jpeg');
@@ -1022,7 +1055,10 @@ export async function convertFileToFullQualityJpg(
       );
     }
   } else {
-    bitmap = await decodeImageBitmapFromBytes(rawBytes, file.type || 'image/jpeg');
+    bitmap = await decodeImageBitmapFromBytes(
+      prepared.sourceBytes || new Uint8Array(),
+      file.type || 'image/jpeg'
+    );
   }
 
   try {

@@ -376,7 +376,11 @@ export async function handleServerlessApiRequest(
 
       type TgSendDocJson = {
         ok?: boolean;
+        error_code?: number;
         description?: string;
+        parameters?: {
+          retry_after?: number;
+        };
         result?: {
           document?: {
             file_id?: string;
@@ -415,8 +419,24 @@ export async function handleServerlessApiRequest(
       };
 
       let { resp: tgResp, json: tgJson } = await sendToTelegram(Boolean(freshThumbBlob));
-      if (freshThumbBlob && (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id)) {
+      if (
+        freshThumbBlob &&
+        tgResp.status !== 429 &&
+        tgJson.error_code !== 429 &&
+        (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id)
+      ) {
         ({ resp: tgResp, json: tgJson } = await sendToTelegram(false));
+      }
+
+      if (tgResp.status === 429 || tgJson.error_code === 429) {
+        const retryAfter = Math.max(1, Math.min(60, Number(tgJson.parameters?.retry_after || 5)));
+        return jsonResponse(
+          {
+            error: tgJson.description || `Batas laju Telegram tercapai. Tunggu ${retryAfter} detik.`,
+            retryAfter,
+          },
+          429
+        );
       }
 
       if (!tgResp.ok || !tgJson.ok || !tgJson.result?.document?.file_id) {
