@@ -9,8 +9,10 @@ import {
   Loader2,
   Menu,
   Moon,
+  MoreVertical,
   Sun,
   Upload,
+  X,
 } from 'lucide-react';
 import { auth, syncUserProfileToFirestore } from './firebase';
 import {
@@ -37,23 +39,23 @@ import {
   updatePhotoMetadata,
 } from './services/firestoreGallery';
 import {
-  clearDemoSession,
+  clearSessionActivity,
   computeRemainingRetentionDays,
-  getStoredDemoSession,
+  DEFAULT_WORKSPACE_SETTINGS,
+  getLastSessionActivity,
   getStoredTheme,
-  hashWorkspaceSecret,
-  loadDemoWorkspaceState,
+  IDLE_LOGOUT_TIMEOUT_MS,
+  isIdleSessionExpired,
+  LAST_ACTIVITY_STORAGE_KEY,
   loadWorkspaceSettings,
   mapFolderItemToPrdFolder,
   mapPhotoItemToMediaItem,
   persistTheme,
-  saveDemoSession,
-  saveDemoWorkspaceState,
+  purgeLegacyDemoStorage,
   saveWorkspaceSettings,
-  type DemoWorkspaceState,
+  touchSessionActivity,
   type ThemeMode,
 } from './services/workspaceService';
-import { DEFAULT_WORKSPACE_SETTINGS } from './data/mockWorkspace';
 import {
   ensureDownloadedJpegExif,
   setDetectedServerRuntime,
@@ -81,10 +83,6 @@ import { LandingPage } from './components/LandingPage';
 import { LoginPage } from './components/LoginPage';
 import { MediaGalleryView } from './components/MediaGalleryView';
 import { MediaLightboxModal } from './components/MediaLightboxModal';
-import {
-  MediaUploadDropModal,
-  type StagedDemoMediaFile,
-} from './components/MediaUploadDropModal';
 import { PublicShareView } from './components/PublicShareView';
 import { QrCodeModal } from './components/QrCodeModal';
 import { RawConverterView } from './components/RawConverterView';
@@ -102,9 +100,7 @@ type AppRouteState =
   | { kind: 'landing' }
   | { kind: 'login' }
   | { kind: 'public'; slug: string }
-  | { kind: 'workspace'; module: DashboardModule };
-
-const DEMO_PROOFING_KEY = 'mightyshare_demo_proofing_v1';
+  | { kind: 'workspace'; module: DashboardModule; folderId?: string | null };
 
 const MODULE_META: Record<DashboardModule, { title: string; subtitle: string; path: string }> = {
   dashboard: {
@@ -151,6 +147,15 @@ function parseRouteFromBrowser(): AppRouteState {
     return { kind: 'public', slug: decodeURIComponent(shareMatch[1]) };
   }
 
+  const folderDetailMatch = path.match(/^\/folders\/([^/]+)$/);
+  if (folderDetailMatch && folderDetailMatch[1]) {
+    return {
+      kind: 'workspace',
+      module: 'folders',
+      folderId: decodeURIComponent(folderDetailMatch[1]),
+    };
+  }
+
   switch (path) {
     case '/login':
       return { kind: 'login' };
@@ -158,7 +163,7 @@ function parseRouteFromBrowser(): AppRouteState {
       return { kind: 'workspace', module: 'dashboard' };
     case '/folders':
     case '/media':
-      return { kind: 'workspace', module: 'folders' };
+      return { kind: 'workspace', module: 'folders', folderId: null };
     case '/converter':
       return { kind: 'workspace', module: 'converter' };
     case '/analytics':
@@ -188,49 +193,13 @@ function makeLocalActivity(
   };
 }
 
-function loadDemoProofing(): ProofingSelection[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(DEMO_PROOFING_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ProofingSelection[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveDemoProofing(items: ProofingSelection[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(DEMO_PROOFING_KEY, JSON.stringify(items));
-  } catch {
-    // ignore
-  }
-}
-
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
-  const [session, setSession] = useState<AuthSession | null>(() => getStoredDemoSession());
-  const [route, setRoute] = useState<AppRouteState>(() => {
-    const parsed = parseRouteFromBrowser();
-    const storedDemo = getStoredDemoSession();
-    if (storedDemo?.isAuthenticated && (parsed.kind === 'landing' || parsed.kind === 'login')) {
-      return { kind: 'workspace', module: 'dashboard' };
-    }
-    return parsed;
-  });
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [route, setRoute] = useState<AppRouteState>(() => parseRouteFromBrowser());
   const [authInitialized, setAuthInitialized] = useState(false);
   const [workspaceLoadingStage, setWorkspaceLoadingStage] = useState<WorkspaceLoadStage | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-
-  // Demo Workspace State
-  const [demoWorkspace, setDemoWorkspace] = useState<DemoWorkspaceState>(() =>
-    loadDemoWorkspaceState()
-  );
-  const [demoProofing, setDemoProofing] = useState<ProofingSelection[]>(() =>
-    loadDemoProofing()
-  );
 
   // Firebase Cloud State
   const [fbRawFolders, setFbRawFolders] = useState<FolderItem[]>([]);
@@ -252,19 +221,30 @@ export default function App() {
   );
 
   // Shared UI & Modal State
-  const [openedFolderId, setOpenedFolderId] = useState<string | null>(null);
+  const [openedFolderId, setOpenedFolderId] = useState<string | null>(() => {
+    const initial = parseRouteFromBrowser();
+    return initial.kind === 'workspace' && initial.module === 'folders'
+      ? initial.folderId ?? null
+      : null;
+  });
+  const [floatingMenuOpen, setFloatingMenuOpen] = useState(false);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [editingFolder, setEditingFolder] = useState<Folder | null>(null);
   const [qrFolder, setQrFolder] = useState<Folder | null>(null);
-  const [demoUploadOpen, setDemoUploadOpen] = useState(false);
   const [fbUploadOpen, setFbUploadOpen] = useState(false);
   const [uploadInitialFolderId, setUploadInitialFolderId] = useState<string | undefined>(undefined);
   const [lightboxMedia, setLightboxMedia] = useState<MediaItem | null>(null);
   const [copiedFolderId, setCopiedFolderId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [idleLogoutNotice, setIdleLogoutNotice] = useState<string | null>(null);
 
   const loadedUidRef = useRef<string | null>(null);
   const inFlightUidRef = useRef<string | null>(null);
+  const idleLogoutInProgressRef = useRef(false);
+  const routeKindRef = useRef<AppRouteState['kind']>(route.kind);
+  routeKindRef.current = route.kind;
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastPersistedActivityRef = useRef<number>(0);
   const transitionTimersRef = useRef<number[]>([]);
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -318,6 +298,10 @@ export default function App() {
   }, [clearTransitionTimers]);
 
   useEffect(() => {
+    purgeLegacyDemoStorage();
+  }, []);
+
+  useEffect(() => {
     persistTheme(theme);
   }, [theme]);
 
@@ -325,24 +309,31 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const syncUrlPath = useCallback((nextPath: string, replace = false) => {
+  const syncUrlPath = useCallback((nextPath: string, replace = false, state: unknown = null) => {
     if (typeof window === 'undefined') return;
     if (window.location.pathname !== nextPath || window.location.search) {
       if (replace) {
-        window.history.replaceState(null, '', nextPath);
+        window.history.replaceState(state, '', nextPath);
       } else {
-        window.history.pushState(null, '', nextPath);
+        window.history.pushState(state, '', nextPath);
       }
     }
   }, []);
 
   useEffect(() => {
     const onPopState = () => {
+      setFloatingMenuOpen(false);
       const next = parseRouteFromBrowser();
       if (session?.isAuthenticated && (next.kind === 'landing' || next.kind === 'login')) {
+        setOpenedFolderId(null);
         setRoute({ kind: 'workspace', module: 'dashboard' });
         syncUrlPath('/dashboard', true);
         return;
+      }
+      if (next.kind === 'workspace') {
+        setOpenedFolderId(next.module === 'folders' ? next.folderId ?? null : null);
+      } else {
+        setOpenedFolderId(null);
       }
       setRoute(next);
     };
@@ -460,17 +451,75 @@ export default function App() {
     }
   }, []);
 
+  const performSessionSignOut = useCallback(
+    async (reasonNotice: string | null) => {
+      if (idleLogoutInProgressRef.current) return;
+      idleLogoutInProgressRef.current = true;
+      try {
+        clearTransitionTimers();
+        loadedUidRef.current = null;
+        inFlightUidRef.current = null;
+        setWorkspaceLoadingStage(null);
+        clearSessionActivity();
+        purgeLegacyDemoStorage();
+        try {
+          await signOut(auth);
+        } catch {
+          // ignore signOut failure
+        }
+        setSession(null);
+        setOpenedFolderId(null);
+        setFbRawFolders([]);
+        setFbRawPhotos([]);
+        setFbAnalyticsEvents([]);
+        setFbProofing([]);
+        setFbActivities([]);
+        setMobileSidebarOpen(false);
+        setFolderModalOpen(false);
+        setFbUploadOpen(false);
+        setLightboxMedia(null);
+        setQrFolder(null);
+        setIdleLogoutNotice(reasonNotice);
+        if (routeKindRef.current !== 'public') {
+          setRoute({ kind: 'login' });
+          syncUrlPath('/login', true);
+        }
+      } finally {
+        idleLogoutInProgressRef.current = false;
+      }
+    },
+    [clearTransitionTimers, syncUrlPath]
+  );
+
   // Sync Firebase Auth listener
   useEffect(() => {
     let cancelled = false;
     const unsub = onIdTokenChanged(auth, async (fbUser) => {
       if (fbUser) {
+        if (isIdleSessionExpired(IDLE_LOGOUT_TIMEOUT_MS)) {
+          await performSessionSignOut(
+            'Sesi Anda keluar otomatis karena tidak ada aktivitas selama 30 menit. Silakan masuk kembali.'
+          );
+          if (!cancelled) {
+            setAuthInitialized(true);
+          }
+          return;
+        }
+
+        const now = Date.now();
+        if (getLastSessionActivity() === null) {
+          touchSessionActivity(now);
+        }
+        lastActivityRef.current = getLastSessionActivity() ?? now;
+        lastPersistedActivityRef.current = lastActivityRef.current;
+
         try {
           const token = await fbUser.getIdToken();
           if (cancelled) return;
           const email = (fbUser.email || '').toLowerCase();
           const name = fbUser.displayName?.trim() || email.split('@')[0] || 'Kreator';
           syncUserProfileToFirestore(fbUser).catch(() => {});
+          setIdleLogoutNotice(null);
           setSession({
             isAuthenticated: true,
             mode: 'firebase',
@@ -499,14 +548,10 @@ export default function App() {
       } else {
         loadedUidRef.current = null;
         inFlightUidRef.current = null;
-        const storedDemo = getStoredDemoSession();
-        if (storedDemo) {
-          setSession(storedDemo);
-          setSettings(loadWorkspaceSettings(storedDemo.user?.id || 'demo'));
-        } else {
-          setSession(null);
-          setWorkspaceLoadingStage(null);
-        }
+        clearSessionActivity();
+        purgeLegacyDemoStorage();
+        setSession(null);
+        setWorkspaceLoadingStage(null);
         setAuthInitialized(true);
       }
     });
@@ -514,7 +559,111 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [loadFirebaseWorkspace, scheduleReadyToDashboard]);
+  }, [loadFirebaseWorkspace, performSessionSignOut, scheduleReadyToDashboard]);
+
+  // Auto-logout after 30 minutes of user inactivity (supports background tabs, sleep, and multi-tab sync)
+  useEffect(() => {
+    if (!session?.isAuthenticated) return;
+
+    const initialLast = getLastSessionActivity();
+    const nowInit = Date.now();
+    if (initialLast !== null && nowInit - initialLast >= IDLE_LOGOUT_TIMEOUT_MS) {
+      void performSessionSignOut(
+        'Sesi Anda keluar otomatis karena tidak ada aktivitas selama 30 menit. Silakan masuk kembali.'
+      );
+      return;
+    }
+
+    lastActivityRef.current = initialLast ?? touchSessionActivity(nowInit);
+    lastPersistedActivityRef.current = lastActivityRef.current;
+
+    const triggerIdleLogout = () => {
+      showToast('Sesi berakhir otomatis karena tidak aktif selama 30 menit.');
+      void performSessionSignOut(
+        'Sesi Anda keluar otomatis karena tidak ada aktivitas selama 30 menit. Silakan masuk kembali.'
+      );
+    };
+
+    const checkIdleExpiration = () => {
+      const now = Date.now();
+      const storedLast = getLastSessionActivity();
+      const latestActivity =
+        storedLast !== null
+          ? Math.max(lastActivityRef.current, storedLast)
+          : lastActivityRef.current;
+      lastActivityRef.current = latestActivity;
+
+      if (now - latestActivity >= IDLE_LOGOUT_TIMEOUT_MS) {
+        triggerIdleLogout();
+        return true;
+      }
+      return false;
+    };
+
+    const recordUserActivity = () => {
+      const now = Date.now();
+      const storedLast = getLastSessionActivity();
+      const latestActivity =
+        storedLast !== null
+          ? Math.max(lastActivityRef.current, storedLast)
+          : lastActivityRef.current;
+
+      if (now - latestActivity >= IDLE_LOGOUT_TIMEOUT_MS) {
+        triggerIdleLogout();
+        return;
+      }
+
+      lastActivityRef.current = now;
+      if (now - lastPersistedActivityRef.current >= 10_000) {
+        lastPersistedActivityRef.current = now;
+        touchSessionActivity(now);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdleExpiration();
+      }
+    };
+
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key !== LAST_ACTIVITY_STORAGE_KEY) return;
+      if (!e.newValue) {
+        void performSessionSignOut(null);
+        return;
+      }
+      const nextTs = Number(e.newValue);
+      if (Number.isFinite(nextTs) && nextTs > lastActivityRef.current) {
+        lastActivityRef.current = nextTs;
+      }
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'scroll',
+      'wheel',
+    ];
+    for (const evt of activityEvents) {
+      window.addEventListener(evt, recordUserActivity, { passive: true });
+    }
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('storage', handleStorageChange);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const intervalId = window.setInterval(checkIdleExpiration, 15_000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      for (const evt of activityEvents) {
+        window.removeEventListener(evt, recordUserActivity);
+      }
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('storage', handleStorageChange);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [session?.isAuthenticated, performSessionSignOut, showToast]);
 
   // Redirect URL to /dashboard when logged in (never back to landing/login) or /login when logged out
   useEffect(() => {
@@ -522,13 +671,17 @@ export default function App() {
     if (!authInitialized && !session) return;
 
     if (session?.isAuthenticated && (route.kind === 'landing' || route.kind === 'login')) {
+      setOpenedFolderId(null);
       setRoute({ kind: 'workspace', module: 'dashboard' });
       syncUrlPath('/dashboard', true);
       return;
     }
 
     if (session?.isAuthenticated && route.kind === 'workspace') {
-      const targetPath = MODULE_META[route.module].path;
+      const targetPath =
+        route.module === 'folders' && route.folderId
+          ? `/folders/${encodeURIComponent(route.folderId)}`
+          : MODULE_META[route.module].path;
       if (window.location.pathname === '/' || window.location.pathname === '/beranda' || window.location.pathname === '/login') {
         syncUrlPath(targetPath, true);
       }
@@ -540,20 +693,6 @@ export default function App() {
       syncUrlPath('/login', true);
     }
   }, [route, session, authInitialized, syncUrlPath]);
-
-  const updateDemoWorkspace = useCallback(
-    (updater: (prev: DemoWorkspaceState) => DemoWorkspaceState) => {
-      setDemoWorkspace((prev) => {
-        const next = updater(prev);
-        const res = saveDemoWorkspaceState(next);
-        if (!res.ok && res.error) {
-          showToast(res.error);
-        }
-        return next;
-      });
-    },
-    [showToast]
-  );
 
   // Aggregate real Firebase visit/download metrics from analyticsEvents
   const fbMetricsMap = useMemo(() => {
@@ -573,7 +712,7 @@ export default function App() {
     return { folderMetrics, mediaDownloads };
   }, [fbAnalyticsEvents]);
 
-  // Unified Folders & Media derived for active UI
+  // Unified Folders & Media derived from Cloud Firestore
   const {
     allFolders,
     activeFolders,
@@ -583,70 +722,41 @@ export default function App() {
     activities,
     proofingSelections,
   } = useMemo(() => {
-    if (session?.mode === 'firebase') {
-      const mappedFolders: Folder[] = fbRawFolders.map((raw) =>
-        mapFolderItemToPrdFolder(
-          raw,
-          fbMetricsMap.folderMetrics.get(raw.id),
-          raw.deletedAt ?? null
-        )
-      );
+    const mappedFolders: Folder[] = fbRawFolders.map((raw) =>
+      mapFolderItemToPrdFolder(
+        raw,
+        fbMetricsMap.folderMetrics.get(raw.id),
+        raw.deletedAt ?? null
+      )
+    );
 
-      const activeF = mappedFolders.filter((f) => !f.deletedAt);
-      const trashedF = mappedFolders.filter((f) => Boolean(f.deletedAt));
-      const activeFolderIdSet = new Set(activeF.map((f) => f.id));
-
-      const mappedMedia: MediaItem[] = fbRawPhotos.map((p) =>
-        mapPhotoItemToMediaItem(
-          p,
-          fbMetricsMap.mediaDownloads.get(p.id) || 0,
-          p.deletedAt ?? null
-        )
-      );
-
-      const activeM = mappedMedia.filter(
-        (m) => !m.deletedAt && activeFolderIdSet.has(m.folderId)
-      );
-      const trashedM = mappedMedia.filter((m) => Boolean(m.deletedAt));
-
-      return {
-        allFolders: mappedFolders,
-        activeFolders: activeF,
-        trashedFolders: trashedF,
-        activeMedia: activeM,
-        trashedMedia: trashedM,
-        activities: fbActivities,
-        proofingSelections: fbProofing,
-      };
-    }
-
-    const activeF = demoWorkspace.folders.filter((f) => !f.deletedAt);
-    const trashedF = demoWorkspace.folders.filter((f) => Boolean(f.deletedAt));
+    const activeF = mappedFolders.filter((f) => !f.deletedAt);
+    const trashedF = mappedFolders.filter((f) => Boolean(f.deletedAt));
     const activeFolderIdSet = new Set(activeF.map((f) => f.id));
-    const activeM = demoWorkspace.media.filter(
+
+    const mappedMedia: MediaItem[] = fbRawPhotos.map((p) =>
+      mapPhotoItemToMediaItem(
+        p,
+        fbMetricsMap.mediaDownloads.get(p.id) || 0,
+        p.deletedAt ?? null
+      )
+    );
+
+    const activeM = mappedMedia.filter(
       (m) => !m.deletedAt && activeFolderIdSet.has(m.folderId)
     );
-    const trashedM = demoWorkspace.media.filter((m) => Boolean(m.deletedAt));
+    const trashedM = mappedMedia.filter((m) => Boolean(m.deletedAt));
 
     return {
-      allFolders: demoWorkspace.folders,
+      allFolders: mappedFolders,
       activeFolders: activeF,
       trashedFolders: trashedF,
       activeMedia: activeM,
       trashedMedia: trashedM,
-      activities: demoWorkspace.activities,
-      proofingSelections: demoProofing,
+      activities: fbActivities,
+      proofingSelections: fbProofing,
     };
-  }, [
-    session?.mode,
-    fbRawFolders,
-    fbRawPhotos,
-    fbMetricsMap,
-    fbActivities,
-    fbProofing,
-    demoWorkspace,
-    demoProofing,
-  ]);
+  }, [fbRawFolders, fbRawPhotos, fbMetricsMap, fbActivities, fbProofing]);
 
   const usedStorageMb = useMemo(() => {
     const allM = [...activeMedia, ...trashedMedia];
@@ -658,8 +768,9 @@ export default function App() {
   // Navigation Handlers
   const selectModule = useCallback(
     (mod: DashboardModule) => {
+      setFloatingMenuOpen(false);
       setOpenedFolderId(null);
-      setRoute({ kind: 'workspace', module: mod });
+      setRoute({ kind: 'workspace', module: mod, folderId: null });
       syncUrlPath(MODULE_META[mod].path);
     },
     [syncUrlPath]
@@ -667,34 +778,44 @@ export default function App() {
 
   const openFolderDetail = useCallback(
     (folderId: string) => {
+      setFloatingMenuOpen(false);
+      if (typeof window !== 'undefined' && window.location.pathname !== MODULE_META.folders.path) {
+        window.history.pushState(null, '', MODULE_META.folders.path);
+      }
       setOpenedFolderId(folderId);
-      setRoute({ kind: 'workspace', module: 'folders' });
-      syncUrlPath(MODULE_META.folders.path);
+      setRoute({ kind: 'workspace', module: 'folders', folderId });
+      syncUrlPath(`/folders/${encodeURIComponent(folderId)}`, false, {
+        folderDetail: true,
+        folderId,
+      });
     },
     [syncUrlPath]
   );
 
-  const handleDemoLogin = useCallback(
-    (remember: boolean) => {
-      const nextSession = saveDemoSession(remember);
-      setSession(nextSession);
-      setDemoWorkspace(loadDemoWorkspaceState());
-      setDemoProofing(loadDemoProofing());
-      setSettings(loadWorkspaceSettings(nextSession.user?.id || 'demo'));
-      setWorkspaceLoadingStage('loading_workspace');
-      setRoute({ kind: 'workspace', module: 'dashboard' });
-      syncUrlPath('/dashboard', true);
-      scheduleReadyToDashboard(320, () => {
-        showToast('Selamat datang di Mighty Share Workspace.');
-      });
-      return nextSession;
-    },
-    [syncUrlPath, scheduleReadyToDashboard, showToast]
-  );
+  const closeFolderDetail = useCallback(() => {
+    setFloatingMenuOpen(false);
+    if (
+      typeof window !== 'undefined' &&
+      window.history.state &&
+      typeof window.history.state === 'object' &&
+      (window.history.state as { folderDetail?: boolean }).folderDetail
+    ) {
+      window.history.back();
+      return;
+    }
+    setOpenedFolderId(null);
+    setRoute({ kind: 'workspace', module: 'folders', folderId: null });
+    syncUrlPath(MODULE_META.folders.path, true);
+  }, [syncUrlPath]);
+
 
   const handleFirebaseSuccess = useCallback(
     (fbSession: AuthSession) => {
       clearTransitionTimers();
+      const now = touchSessionActivity();
+      lastActivityRef.current = now;
+      lastPersistedActivityRef.current = now;
+      setIdleLogoutNotice(null);
       setSession(fbSession);
       setRoute({ kind: 'workspace', module: 'dashboard' });
       syncUrlPath('/dashboard', true);
@@ -726,27 +847,8 @@ export default function App() {
   );
 
   const handleLogout = useCallback(async () => {
-    clearTransitionTimers();
-    loadedUidRef.current = null;
-    inFlightUidRef.current = null;
-    setWorkspaceLoadingStage(null);
-    clearDemoSession();
-    try {
-      await signOut(auth);
-    } catch {
-      // ignore if demo mode
-    }
-    setSession(null);
-    setOpenedFolderId(null);
-    setFbRawFolders([]);
-    setFbRawPhotos([]);
-    setFbAnalyticsEvents([]);
-    setFbProofing([]);
-    setFbActivities([]);
-    setMobileSidebarOpen(false);
-    setRoute({ kind: 'login' });
-    syncUrlPath('/login', true);
-  }, [clearTransitionTimers, syncUrlPath]);
+    await performSessionSignOut(null);
+  }, [performSessionSignOut]);
 
   const handleCopyShareLink = useCallback(
     (folder: Folder) => {
@@ -772,7 +874,6 @@ export default function App() {
     expiresAt?: string | null;
   }) => {
     if (!session?.user) return;
-    const now = new Date().toISOString();
     const defaultExpiryIso =
       payload.expiresAt !== undefined
         ? payload.expiresAt
@@ -780,450 +881,257 @@ export default function App() {
         ? new Date(Date.now() + settings.defaultExpiryDays * 86400000).toISOString()
         : null;
 
-    if (session.mode === 'firebase') {
-      const isPublic = payload.status === 'public';
-      if (editingFolder) {
-        const raw = fbRawFolders.find((f) => f.id === editingFolder.id);
-        if (!raw) throw new Error('Folder tidak ditemukan.');
-        await updateFolderRecord({
-          folder: raw,
-          name: payload.name,
-          description: payload.description,
-          isPublic,
-          visibility: payload.status,
-          pin: payload.password || '',
-          ownerId: session.user.id,
-          expiresAt: payload.expiresAt,
-        });
-        recordCloudActivity(
-          session.user.id,
-          'folder_update',
-          `Folder "${payload.name}" diperbarui`,
-          raw.id
-        );
-        await loadFirebaseWorkspace(session.user.id);
-        showToast(`Folder "${payload.name}" diperbarui.`);
-      } else {
-        const created = await createFolderRecord({
-          name: payload.name,
-          description: payload.description,
-          isPublic,
-          visibility: payload.status,
-          pin: payload.password || '',
-          ownerId: session.user.id,
-          ownerName: session.user.name,
-          expiresAt: defaultExpiryIso,
-        });
-        recordCloudActivity(
-          session.user.id,
-          'folder_create',
-          `Folder baru "${created.name}" dibuat`,
-          created.id
-        );
-        await loadFirebaseWorkspace(session.user.id);
-        showToast(`Folder "${created.name}" berhasil dibuat.`);
-      }
-      return;
-    }
-
-    // Demo mode
+    const isPublic = payload.status === 'public';
     if (editingFolder) {
-      const nextPassHash =
-        payload.status === 'protected'
-          ? payload.password
-            ? await hashWorkspaceSecret(editingFolder.id, payload.password)
-            : editingFolder.passwordHash
-          : undefined;
-
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.map((f) =>
-          f.id === editingFolder.id
-            ? {
-                ...f,
-                name: payload.name,
-                slug: payload.slug,
-                description: payload.description,
-                status: payload.status,
-                passwordHash: nextPassHash,
-                expiresAt: payload.expiresAt,
-                updatedAt: now,
-              }
-            : f
-        ),
-        activities: [
-          makeLocalActivity('folder_update', `Folder "${payload.name}" diperbarui`, editingFolder.id),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
-      showToast(`Folder "${payload.name}" berhasil diperbarui.`);
-    } else {
-      const newId = `fld_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
-      const passHash =
-        payload.status === 'protected' && payload.password
-          ? await hashWorkspaceSecret(newId, payload.password)
-          : undefined;
-
-      const created: Folder = {
-        id: newId,
+      const raw = fbRawFolders.find((f) => f.id === editingFolder.id);
+      if (!raw) throw new Error('Folder tidak ditemukan.');
+      await updateFolderRecord({
+        folder: raw,
         name: payload.name,
-        slug: payload.slug,
         description: payload.description,
-        status: payload.status,
-        passwordHash: passHash,
-        visits: 0,
-        downloads: 0,
+        isPublic,
+        visibility: payload.status,
+        pin: payload.password || '',
+        ownerId: session.user.id,
+        expiresAt: payload.expiresAt,
+      });
+      recordCloudActivity(
+        session.user.id,
+        'folder_update',
+        `Folder "${payload.name}" diperbarui`,
+        raw.id
+      );
+      await loadFirebaseWorkspace(session.user.id);
+      showToast(`Folder "${payload.name}" diperbarui.`);
+    } else {
+      const created = await createFolderRecord({
+        name: payload.name,
+        description: payload.description,
+        isPublic,
+        visibility: payload.status,
+        pin: payload.password || '',
+        ownerId: session.user.id,
+        ownerName: session.user.name,
         expiresAt: defaultExpiryIso,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      };
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: [created, ...prev.folders],
-        activities: [
-          makeLocalActivity('folder_create', `Folder baru "${created.name}" dibuat`, created.id),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
+      });
+      recordCloudActivity(
+        session.user.id,
+        'folder_create',
+        `Folder baru "${created.name}" dibuat`,
+        created.id
+      );
+      await loadFirebaseWorkspace(session.user.id);
       showToast(`Folder "${created.name}" berhasil dibuat.`);
     }
   };
 
   const handleMoveFolderToTrash = async (folder: Folder) => {
-    const now = new Date().toISOString();
-    if (session?.mode === 'firebase' && session.user) {
-      const deletedAt = await softDeleteFolderRecord(folder.id);
-      setFbRawFolders((prev) =>
-        prev.map((f) => (f.id === folder.id ? { ...f, deletedAt } : f))
-      );
-      recordCloudActivity(
-        session.user.id,
-        'trash_move',
-        `Folder "${folder.name}" dipindahkan ke Sampah`,
-        folder.id
-      );
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.map((f) =>
-          f.id === folder.id ? { ...f, deletedAt: now, updatedAt: now } : f
-        ),
-        activities: [
-          makeLocalActivity('trash_move', `Folder "${folder.name}" dipindahkan ke Sampah`, folder.id),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
-    }
+    if (!session?.user) return;
+    const deletedAt = await softDeleteFolderRecord(folder.id);
+    setFbRawFolders((prev) =>
+      prev.map((f) => (f.id === folder.id ? { ...f, deletedAt } : f))
+    );
+    recordCloudActivity(
+      session.user.id,
+      'trash_move',
+      `Folder "${folder.name}" dipindahkan ke Sampah`,
+      folder.id
+    );
     showToast(`Folder "${folder.name}" dipindahkan ke Sampah.`);
   };
 
   const handleMoveMediaToTrash = async (media: MediaItem) => {
-    const now = new Date().toISOString();
-    if (session?.mode === 'firebase' && session.user) {
-      const folder = fbRawFolders.find((f) => f.id === media.folderId);
-      if (folder) {
-        const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-        const deletedAt = await softDeletePhotoRecord({
-          folderId: folder.id,
-          galleryKey: key,
-          photoId: media.id,
-        });
-        setFbRawPhotos((prev) =>
-          prev.map((p) => (p.id === media.id ? { ...p, deletedAt } : p))
-        );
-      }
-      recordCloudActivity(
-        session.user.id,
-        'trash_move',
-        `File "${media.title}" dipindahkan ke Sampah`,
-        media.folderId
+    if (!session?.user) return;
+    const folder = fbRawFolders.find((f) => f.id === media.folderId);
+    if (folder) {
+      const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+      const deletedAt = await softDeletePhotoRecord({
+        folderId: folder.id,
+        galleryKey: key,
+        photoId: media.id,
+      });
+      setFbRawPhotos((prev) =>
+        prev.map((p) => (p.id === media.id ? { ...p, deletedAt } : p))
       );
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        media: prev.media.map((m) => (m.id === media.id ? { ...m, deletedAt: now } : m)),
-        activities: [
-          makeLocalActivity('trash_move', `File "${media.title}" dipindahkan ke Sampah`, media.folderId),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
     }
+    recordCloudActivity(
+      session.user.id,
+      'trash_move',
+      `File "${media.title}" dipindahkan ke Sampah`,
+      media.folderId
+    );
     if (lightboxMedia?.id === media.id) setLightboxMedia(null);
     showToast(`"${media.title}" dipindahkan ke Sampah.`);
   };
 
   const handleBulkMoveToTrash = async (items: MediaItem[]) => {
-    if (items.length === 0) return;
-    if (session?.mode === 'firebase' && session.user) {
-      const keyCache = new Map<string, string>();
-      for (const item of items) {
-        const folder = fbRawFolders.find((f) => f.id === item.folderId);
-        if (!folder) continue;
-        let key = keyCache.get(folder.id);
-        if (!key) {
-          key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-          keyCache.set(folder.id, key);
-        }
-        const deletedAt = await softDeletePhotoRecord({
-          folderId: folder.id,
-          galleryKey: key,
-          photoId: item.id,
-        });
-        setFbRawPhotos((prev) =>
-          prev.map((p) => (p.id === item.id ? { ...p, deletedAt } : p))
-        );
+    if (items.length === 0 || !session?.user) return;
+    const keyCache = new Map<string, string>();
+    for (const item of items) {
+      const folder = fbRawFolders.find((f) => f.id === item.folderId);
+      if (!folder) continue;
+      let key = keyCache.get(folder.id);
+      if (!key) {
+        key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+        keyCache.set(folder.id, key);
       }
-      recordCloudActivity(
-        session.user.id,
-        'trash_move',
-        `${items.length} media dipindahkan ke Sampah`
+      const deletedAt = await softDeletePhotoRecord({
+        folderId: folder.id,
+        galleryKey: key,
+        photoId: item.id,
+      });
+      setFbRawPhotos((prev) =>
+        prev.map((p) => (p.id === item.id ? { ...p, deletedAt } : p))
       );
-    } else {
-      const now = new Date().toISOString();
-      const idSet = new Set(items.map((m) => m.id));
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        media: prev.media.map((m) => (idSet.has(m.id) ? { ...m, deletedAt: now } : m)),
-        activities: [
-          makeLocalActivity('trash_move', `${items.length} media dipindahkan ke Sampah`),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
     }
+    recordCloudActivity(
+      session.user.id,
+      'trash_move',
+      `${items.length} media dipindahkan ke Sampah`
+    );
     showToast(`${items.length} media dipindahkan ke Sampah.`);
   };
 
   const handleRestoreFolder = async (folder: Folder) => {
-    if (session?.mode === 'firebase' && session.user) {
-      await restoreFolderRecord(folder.id);
-      setFbRawFolders((prev) =>
-        prev.map((f) => (f.id === folder.id ? { ...f, deletedAt: null } : f))
-      );
-      recordCloudActivity(
-        session.user.id,
-        'trash_restore',
-        `Folder "${folder.name}" dipulihkan dari Sampah`,
-        folder.id
-      );
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.map((f) =>
-          f.id === folder.id ? { ...f, deletedAt: null } : f
-        ),
-        activities: [
-          makeLocalActivity('trash_restore', `Folder "${folder.name}" dipulihkan dari Sampah`, folder.id),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
-    }
+    if (!session?.user) return;
+    await restoreFolderRecord(folder.id);
+    setFbRawFolders((prev) =>
+      prev.map((f) => (f.id === folder.id ? { ...f, deletedAt: null } : f))
+    );
+    recordCloudActivity(
+      session.user.id,
+      'trash_restore',
+      `Folder "${folder.name}" dipulihkan dari Sampah`,
+      folder.id
+    );
     showToast(`Folder "${folder.name}" berhasil dipulihkan.`);
   };
 
   const handleRestoreMedia = async (media: MediaItem) => {
-    if (session?.mode === 'firebase' && session.user) {
-      const folder = fbRawFolders.find((f) => f.id === media.folderId);
-      if (folder) {
-        if (folder.deletedAt) {
-          await restoreFolderRecord(folder.id);
-          setFbRawFolders((prev) =>
-            prev.map((f) => (f.id === folder.id ? { ...f, deletedAt: null } : f))
-          );
-        }
-        const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-        await restorePhotoRecord({
-          folderId: folder.id,
-          galleryKey: key,
-          photoId: media.id,
-        });
-        setFbRawPhotos((prev) =>
-          prev.map((p) => (p.id === media.id ? { ...p, deletedAt: null } : p))
+    if (!session?.user) return;
+    const folder = fbRawFolders.find((f) => f.id === media.folderId);
+    if (folder) {
+      if (folder.deletedAt) {
+        await restoreFolderRecord(folder.id);
+        setFbRawFolders((prev) =>
+          prev.map((f) => (f.id === folder.id ? { ...f, deletedAt: null } : f))
         );
       }
-      recordCloudActivity(
-        session.user.id,
-        'trash_restore',
-        `File "${media.title}" dipulihkan dari Sampah`,
-        media.folderId
+      const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+      await restorePhotoRecord({
+        folderId: folder.id,
+        galleryKey: key,
+        photoId: media.id,
+      });
+      setFbRawPhotos((prev) =>
+        prev.map((p) => (p.id === media.id ? { ...p, deletedAt: null } : p))
       );
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.map((f) =>
-          f.id === media.folderId ? { ...f, deletedAt: null } : f
-        ),
-        media: prev.media.map((m) =>
-          m.id === media.id ? { ...m, deletedAt: null } : m
-        ),
-        activities: [
-          makeLocalActivity('trash_restore', `File "${media.title}" dipulihkan dari Sampah`, media.folderId),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
     }
+    recordCloudActivity(
+      session.user.id,
+      'trash_restore',
+      `File "${media.title}" dipulihkan dari Sampah`,
+      media.folderId
+    );
     showToast(`"${media.title}" berhasil dipulihkan ke folder asalnya.`);
   };
 
   const handleRestoreAllTrash = async () => {
-    if (session?.mode === 'firebase' && session.user) {
-      for (const f of trashedFolders) {
-        await restoreFolderRecord(f.id);
-      }
-      for (const m of trashedMedia) {
-        const folder = fbRawFolders.find((f) => f.id === m.folderId);
-        if (!folder) continue;
-        const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-        await restorePhotoRecord({ folderId: folder.id, galleryKey: key, photoId: m.id });
-      }
-      setFbRawFolders((prev) => prev.map((f) => ({ ...f, deletedAt: null })));
-      setFbRawPhotos((prev) => prev.map((p) => ({ ...p, deletedAt: null })));
-      recordCloudActivity(
-        session.user.id,
-        'trash_restore',
-        `Seluruh isi Sampah (${trashCount} item) dipulihkan`
-      );
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.map((f) => ({ ...f, deletedAt: null })),
-        media: prev.media.map((m) => ({ ...m, deletedAt: null })),
-        activities: [
-          makeLocalActivity('trash_restore', `Seluruh isi Sampah (${trashCount} item) dipulihkan`),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
+    if (!session?.user) return;
+    for (const f of trashedFolders) {
+      await restoreFolderRecord(f.id);
     }
+    for (const m of trashedMedia) {
+      const folder = fbRawFolders.find((f) => f.id === m.folderId);
+      if (!folder) continue;
+      const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+      await restorePhotoRecord({ folderId: folder.id, galleryKey: key, photoId: m.id });
+    }
+    setFbRawFolders((prev) => prev.map((f) => ({ ...f, deletedAt: null })));
+    setFbRawPhotos((prev) => prev.map((p) => ({ ...p, deletedAt: null })));
+    recordCloudActivity(
+      session.user.id,
+      'trash_restore',
+      `Seluruh isi Sampah (${trashCount} item) dipulihkan`
+    );
     showToast('Seluruh item di Sampah berhasil dipulihkan.');
   };
 
   const handlePurgeFolder = async (folder: Folder) => {
-    if (session?.mode === 'firebase' && session.user) {
-      await deleteFolderRecord(folder.id);
-      recordCloudActivity(
-        session.user.id,
-        'trash_purge',
-        `Folder "${folder.name}" dihapus permanen`
-      );
-      await loadFirebaseWorkspace(session.user.id);
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.filter((f) => f.id !== folder.id),
-        media: prev.media.filter((m) => m.folderId !== folder.id),
-        activities: [
-          makeLocalActivity('trash_purge', `Folder "${folder.name}" dihapus permanen`),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
-    }
+    if (!session?.user) return;
+    await deleteFolderRecord(folder.id);
+    recordCloudActivity(
+      session.user.id,
+      'trash_purge',
+      `Folder "${folder.name}" dihapus permanen`
+    );
+    await loadFirebaseWorkspace(session.user.id);
     showToast(`Folder "${folder.name}" dihapus permanen.`);
   };
 
   const handlePurgeMedia = async (media: MediaItem) => {
-    if (session?.mode === 'firebase' && session.user) {
-      const folder = fbRawFolders.find((f) => f.id === media.folderId);
-      const photo = fbRawPhotos.find((p) => p.id === media.id);
-      if (folder && photo) {
-        const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-        await deletePhotoFromFolder({ folder, galleryKey: key, photo });
-      }
-      recordCloudActivity(
-        session.user.id,
-        'trash_purge',
-        `File "${media.title}" dihapus permanen`
-      );
-      await loadFirebaseWorkspace(session.user.id);
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        media: prev.media.filter((m) => m.id !== media.id),
-        activities: [
-          makeLocalActivity('trash_purge', `File "${media.title}" dihapus permanen`),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
+    if (!session?.user) return;
+    const folder = fbRawFolders.find((f) => f.id === media.folderId);
+    const photo = fbRawPhotos.find((p) => p.id === media.id);
+    if (folder && photo) {
+      const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+      await deletePhotoFromFolder({ folder, galleryKey: key, photo });
     }
+    recordCloudActivity(
+      session.user.id,
+      'trash_purge',
+      `File "${media.title}" dihapus permanen`
+    );
+    await loadFirebaseWorkspace(session.user.id);
     showToast(`"${media.title}" dihapus permanen.`);
   };
 
   const handleEmptyTrash = async () => {
-    if (session?.mode === 'firebase' && session.user) {
-      for (const f of trashedFolders) {
-        await deleteFolderRecord(f.id);
-      }
-      const deletedFolderIds = new Set(trashedFolders.map((f) => f.id));
-      for (const m of trashedMedia) {
-        if (deletedFolderIds.has(m.folderId)) continue;
-        const folder = fbRawFolders.find((f) => f.id === m.folderId);
-        const photo = fbRawPhotos.find((p) => p.id === m.id);
-        if (folder && photo) {
-          const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-          await deletePhotoFromFolder({ folder, galleryKey: key, photo });
-        }
-      }
-      recordCloudActivity(
-        session.user.id,
-        'trash_purge',
-        'Seluruh isi Sampah dikosongkan permanen'
-      );
-      await loadFirebaseWorkspace(session.user.id);
-    } else {
-      const trashedFolderIds = new Set(trashedFolders.map((f) => f.id));
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.filter((f) => !f.deletedAt),
-        media: prev.media.filter((m) => !m.deletedAt && !trashedFolderIds.has(m.folderId)),
-        activities: [
-          makeLocalActivity('trash_purge', 'Seluruh isi Sampah dikosongkan permanen'),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
+    if (!session?.user) return;
+    for (const f of trashedFolders) {
+      await deleteFolderRecord(f.id);
     }
+    const deletedFolderIds = new Set(trashedFolders.map((f) => f.id));
+    for (const m of trashedMedia) {
+      if (deletedFolderIds.has(m.folderId)) continue;
+      const folder = fbRawFolders.find((f) => f.id === m.folderId);
+      const photo = fbRawPhotos.find((p) => p.id === m.id);
+      if (folder && photo) {
+        const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+        await deletePhotoFromFolder({ folder, galleryKey: key, photo });
+      }
+    }
+    recordCloudActivity(
+      session.user.id,
+      'trash_purge',
+      'Seluruh isi Sampah dikosongkan permanen'
+    );
+    await loadFirebaseWorkspace(session.user.id);
     showToast('Sampah berhasil dikosongkan.');
   };
 
   const recordDownloadCounter = useCallback(
     (folderId: string, mediaId: string, mediaTitle?: string) => {
-      if (session?.mode === 'firebase' && session.user) {
-        setFbAnalyticsEvents((prev) => [
-          {
-            id: `evt_local_${Date.now()}`,
-            folderId,
-            type: 'download',
-            photoId: mediaId,
-            count: 1,
-            createdAt: new Date().toISOString(),
-          },
-          ...prev,
-        ]);
-        recordCloudActivity(
-          session.user.id,
-          'download',
-          `${mediaTitle || 'File media'} diunduh (resolusi asli)`,
-          folderId
-        );
-      } else {
-        updateDemoWorkspace((prev) => ({
-          ...prev,
-          folders: prev.folders.map((f) =>
-            f.id === folderId ? { ...f, downloads: f.downloads + 1 } : f
-          ),
-          media: prev.media.map((m) =>
-            m.id === mediaId ? { ...m, downloads: m.downloads + 1 } : m
-          ),
-          activities: [
-            makeLocalActivity(
-              'download',
-              `${mediaTitle || 'File media'} diunduh (resolusi asli)`,
-              folderId
-            ),
-            ...prev.activities,
-          ].slice(0, 40),
-        }));
-      }
+      if (!session?.user) return;
+      setFbAnalyticsEvents((prev) => [
+        {
+          id: `evt_local_${Date.now()}`,
+          folderId,
+          type: 'download',
+          photoId: mediaId,
+          count: 1,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      recordCloudActivity(
+        session.user.id,
+        'download',
+        `${mediaTitle || 'File media'} diunduh (resolusi asli)`,
+        folderId
+      );
     },
-    [session?.mode, session?.user, recordCloudActivity, updateDemoWorkspace]
+    [session?.user, recordCloudActivity]
   );
 
   const handleDownloadMedia = async (media: MediaItem) => {
@@ -1257,49 +1165,31 @@ export default function App() {
   };
 
   const handleMoveMediaToFolder = async (media: MediaItem, targetFolderId: string) => {
-    if (media.folderId === targetFolderId) return;
+    if (media.folderId === targetFolderId || !session?.user) return;
     const targetFolder = activeFolders.find((f) => f.id === targetFolderId);
     if (!targetFolder) return;
 
-    if (session?.mode === 'firebase' && session.user) {
-      const oldFolder = fbRawFolders.find((f) => f.id === media.folderId);
-      const newFolder = fbRawFolders.find((f) => f.id === targetFolderId);
-      const photo = fbRawPhotos.find((p) => p.id === media.id);
-      if (oldFolder && newFolder && photo) {
-        const oldKey = oldFolder.isPublic ? 'public' : await getOwnerGalleryKey(oldFolder.id);
-        const newKey = newFolder.isPublic ? 'public' : await getOwnerGalleryKey(newFolder.id);
-        await movePhotoBetweenFolders({
-          oldFolder,
-          oldGalleryKey: oldKey,
-          newFolder,
-          newGalleryKey: newKey,
-          photo,
-          ownerId: session.user.id,
-        });
-        recordCloudActivity(
-          session.user.id,
-          'folder_update',
-          `"${media.title}" dipindahkan ke folder ${targetFolder.name}`,
-          targetFolderId
-        );
-        await loadFirebaseWorkspace(session.user.id);
-        setLightboxMedia((prev) => (prev ? { ...prev, folderId: targetFolderId } : null));
-      }
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        media: prev.media.map((m) =>
-          m.id === media.id ? { ...m, folderId: targetFolderId } : m
-        ),
-        activities: [
-          makeLocalActivity(
-            'folder_update',
-            `"${media.title}" dipindahkan ke folder ${targetFolder.name}`,
-            targetFolderId
-          ),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
+    const oldFolder = fbRawFolders.find((f) => f.id === media.folderId);
+    const newFolder = fbRawFolders.find((f) => f.id === targetFolderId);
+    const photo = fbRawPhotos.find((p) => p.id === media.id);
+    if (oldFolder && newFolder && photo) {
+      const oldKey = oldFolder.isPublic ? 'public' : await getOwnerGalleryKey(oldFolder.id);
+      const newKey = newFolder.isPublic ? 'public' : await getOwnerGalleryKey(newFolder.id);
+      await movePhotoBetweenFolders({
+        oldFolder,
+        oldGalleryKey: oldKey,
+        newFolder,
+        newGalleryKey: newKey,
+        photo,
+        ownerId: session.user.id,
+      });
+      recordCloudActivity(
+        session.user.id,
+        'folder_update',
+        `"${media.title}" dipindahkan ke folder ${targetFolder.name}`,
+        targetFolderId
+      );
+      await loadFirebaseWorkspace(session.user.id);
       setLightboxMedia((prev) => (prev ? { ...prev, folderId: targetFolderId } : null));
     }
     showToast(`Media dipindahkan ke "${targetFolder.name}".`);
@@ -1307,58 +1197,40 @@ export default function App() {
 
   const handleBulkMoveToFolder = async (items: MediaItem[], targetFolderId: string) => {
     const targetFolder = activeFolders.find((f) => f.id === targetFolderId);
-    if (!targetFolder || items.length === 0) return;
+    if (!targetFolder || items.length === 0 || !session?.user) return;
 
     const movable = items.filter((m) => m.folderId !== targetFolderId);
     if (movable.length === 0) return;
 
-    if (session?.mode === 'firebase' && session.user) {
-      const newFolder = fbRawFolders.find((f) => f.id === targetFolderId);
-      if (!newFolder) return;
-      const newKey = newFolder.isPublic ? 'public' : await getOwnerGalleryKey(newFolder.id);
-      const oldKeyCache = new Map<string, string>();
-      for (const item of movable) {
-        const oldFolder = fbRawFolders.find((f) => f.id === item.folderId);
-        const photo = fbRawPhotos.find((p) => p.id === item.id);
-        if (!oldFolder || !photo) continue;
-        let oldKey = oldKeyCache.get(oldFolder.id);
-        if (!oldKey) {
-          oldKey = oldFolder.isPublic ? 'public' : await getOwnerGalleryKey(oldFolder.id);
-          oldKeyCache.set(oldFolder.id, oldKey);
-        }
-        await movePhotoBetweenFolders({
-          oldFolder,
-          oldGalleryKey: oldKey,
-          newFolder,
-          newGalleryKey: newKey,
-          photo,
-          ownerId: session.user.id,
-        });
+    const newFolder = fbRawFolders.find((f) => f.id === targetFolderId);
+    if (!newFolder) return;
+    const newKey = newFolder.isPublic ? 'public' : await getOwnerGalleryKey(newFolder.id);
+    const oldKeyCache = new Map<string, string>();
+    for (const item of movable) {
+      const oldFolder = fbRawFolders.find((f) => f.id === item.folderId);
+      const photo = fbRawPhotos.find((p) => p.id === item.id);
+      if (!oldFolder || !photo) continue;
+      let oldKey = oldKeyCache.get(oldFolder.id);
+      if (!oldKey) {
+        oldKey = oldFolder.isPublic ? 'public' : await getOwnerGalleryKey(oldFolder.id);
+        oldKeyCache.set(oldFolder.id, oldKey);
       }
-      recordCloudActivity(
-        session.user.id,
-        'folder_update',
-        `${movable.length} media dipindahkan ke "${targetFolder.name}"`,
-        targetFolderId
-      );
-      await loadFirebaseWorkspace(session.user.id);
-    } else {
-      const idSet = new Set(movable.map((m) => m.id));
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        media: prev.media.map((m) =>
-          idSet.has(m.id) ? { ...m, folderId: targetFolderId } : m
-        ),
-        activities: [
-          makeLocalActivity(
-            'folder_update',
-            `${movable.length} media dipindahkan ke "${targetFolder.name}"`,
-            targetFolderId
-          ),
-          ...prev.activities,
-        ].slice(0, 40),
-      }));
+      await movePhotoBetweenFolders({
+        oldFolder,
+        oldGalleryKey: oldKey,
+        newFolder,
+        newGalleryKey: newKey,
+        photo,
+        ownerId: session.user.id,
+      });
     }
+    recordCloudActivity(
+      session.user.id,
+      'folder_update',
+      `${movable.length} media dipindahkan ke "${targetFolder.name}"`,
+      targetFolderId
+    );
+    await loadFirebaseWorkspace(session.user.id);
     showToast(`${movable.length} media dipindahkan ke "${targetFolder.name}".`);
   };
 
@@ -1366,30 +1238,22 @@ export default function App() {
     media: MediaItem,
     patch: { title: string; tags: string[] }
   ) => {
-    if (session?.mode === 'firebase' && session.user) {
-      const folder = fbRawFolders.find((f) => f.id === media.folderId);
-      if (folder) {
-        const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
-        await updatePhotoMetadata({
-          folderId: folder.id,
-          galleryKey: key,
-          photoId: media.id,
-          title: patch.title,
-          tags: patch.tags,
-        });
-        setFbRawPhotos((prev) =>
-          prev.map((p) =>
-            p.id === media.id ? { ...p, title: patch.title, tags: patch.tags } : p
-          )
-        );
-      }
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        media: prev.media.map((m) =>
-          m.id === media.id ? { ...m, title: patch.title, tags: patch.tags } : m
-        ),
-      }));
+    if (!session?.user) return;
+    const folder = fbRawFolders.find((f) => f.id === media.folderId);
+    if (folder) {
+      const key = folder.isPublic ? 'public' : await getOwnerGalleryKey(folder.id);
+      await updatePhotoMetadata({
+        folderId: folder.id,
+        galleryKey: key,
+        photoId: media.id,
+        title: patch.title,
+        tags: patch.tags,
+      });
+      setFbRawPhotos((prev) =>
+        prev.map((p) =>
+          p.id === media.id ? { ...p, title: patch.title, tags: patch.tags } : p
+        )
+      );
     }
     setLightboxMedia((prev) =>
       prev && prev.id === media.id ? { ...prev, title: patch.title, tags: patch.tags } : prev
@@ -1398,132 +1262,57 @@ export default function App() {
   };
 
   const handleSetAsFolderCover = async (media: MediaItem) => {
-    if (session?.mode === 'firebase' && session.user) {
-      const photo = fbRawPhotos.find((p) => p.id === media.id);
-      if (!photo) return;
-      await setFolderCoverPhoto(media.folderId, photo);
-      const nextCoverId = photo.thumbTelegramFileId || photo.telegramFileId || '';
-      setFbRawFolders((prev) =>
-        prev.map((f) =>
-          f.id === media.folderId
-            ? { ...f, coverTelegramFileId: nextCoverId, coverPhotoId: nextCoverId || null }
-            : f
-        )
-      );
-    } else {
-      updateDemoWorkspace((prev) => ({
-        ...prev,
-        folders: prev.folders.map((f) =>
-          f.id === media.folderId
-            ? { ...f, coverUrl: media.thumbnailUrl || media.url }
-            : f
-        ),
-      }));
-    }
+    if (!session?.user) return;
+    const photo = fbRawPhotos.find((p) => p.id === media.id);
+    if (!photo) return;
+    await setFolderCoverPhoto(media.folderId, photo);
+    const nextCoverId = photo.thumbTelegramFileId || photo.telegramFileId || '';
+    setFbRawFolders((prev) =>
+      prev.map((f) =>
+        f.id === media.folderId
+          ? { ...f, coverTelegramFileId: nextCoverId, coverPhotoId: nextCoverId || null }
+          : f
+      )
+    );
     showToast(`"${media.title}" dijadikan sampul folder.`);
   };
 
   const handleDeleteProofing = async (selection: ProofingSelection) => {
-    if (session?.mode === 'firebase') {
-      await deleteProofingSelection(selection.folderId, selection.id);
-      setFbProofing((prev) => prev.filter((s) => s.id !== selection.id));
-    } else {
-      setDemoProofing((prev) => {
-        const next = prev.filter((s) => s.id !== selection.id);
-        saveDemoProofing(next);
-        return next;
-      });
-    }
+    if (!session?.user) return;
+    await deleteProofingSelection(selection.folderId, selection.id);
+    setFbProofing((prev) => prev.filter((s) => s.id !== selection.id));
     showToast('Kiriman pilihan favorit dihapus.');
-  };
-
-  const handleDemoUploadFiles = async (
-    targetFolderId: string,
-    items: StagedDemoMediaFile[]
-  ) => {
-    const folder = activeFolders.find((f) => f.id === targetFolderId);
-    const now = new Date().toISOString();
-    const createdMedia: MediaItem[] = items.map((item, idx) => ({
-      id: `med_${Date.now()}_${idx}_${Math.random().toString(16).slice(2, 6)}`,
-      folderId: targetFolderId,
-      title: item.title,
-      url: item.previewUrl,
-      thumbnailUrl: item.previewUrl,
-      mimeType: item.mimeType,
-      dimensions: item.dimensions,
-      sizeMb: item.sizeMb,
-      downloads: 0,
-      uploadedAt: now,
-      deletedAt: null,
-      originalFilename: item.file.name,
-      originalFormat: item.originalFormat,
-      wasRaw: item.wasRaw,
-      exif: item.exif,
-    }));
-
-    updateDemoWorkspace((prev) => ({
-      ...prev,
-      folders: prev.folders.map((f) =>
-        f.id === targetFolderId && !f.coverUrl
-          ? { ...f, coverUrl: createdMedia[0]?.thumbnailUrl, updatedAt: now }
-          : f
-      ),
-      media: [...createdMedia, ...prev.media],
-      activities: [
-        makeLocalActivity(
-          'upload',
-          `${createdMedia.length} media baru diunggah ke ${folder?.name || 'folder'}`,
-          targetFolderId
-        ),
-        ...prev.activities,
-      ].slice(0, 40),
-    }));
-    showToast(`${createdMedia.length} media berhasil diunggah.`);
   };
 
   const handleOpenUpload = (preferredFolderId?: string) => {
     setUploadInitialFolderId(preferredFolderId || activeFolders[0]?.id);
-    if (session?.mode === 'firebase') {
-      setFbUploadOpen(true);
-    } else {
-      setDemoUploadOpen(true);
-    }
+    setFbUploadOpen(true);
   };
 
   const handleSaveSettings = (next: WorkspaceSettings) => {
     setSettings(next);
     if (session?.user?.id) {
       saveWorkspaceSettings(session.user.id, next);
-      if (session.mode === 'firebase') {
-        void saveCloudWorkspaceSettings(session.user.id, next);
-      }
+      void saveCloudWorkspaceSettings(session.user.id, next);
     }
     showToast('Pengaturan workspace berhasil disimpan.');
   };
 
   const trackPublicVisit = useCallback(
     (folderId: string) => {
-      if (session?.mode === 'firebase') {
-        setFbAnalyticsEvents((prev) => [
-          {
-            id: `evt_visit_${Date.now()}`,
-            folderId,
-            type: 'visit',
-            count: 1,
-            createdAt: new Date().toISOString(),
-          },
-          ...prev,
-        ]);
-      } else {
-        updateDemoWorkspace((prev) => ({
-          ...prev,
-          folders: prev.folders.map((f) =>
-            f.id === folderId ? { ...f, visits: f.visits + 1 } : f
-          ),
-        }));
-      }
+      if (!session?.user) return;
+      setFbAnalyticsEvents((prev) => [
+        {
+          id: `evt_visit_${Date.now()}`,
+          folderId,
+          type: 'visit',
+          count: 1,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
     },
-    [session?.mode, updateDemoWorkspace]
+    [session?.user]
   );
 
   // 1. Public Share Route (/f/:slug or /?folder=:slug) — Accessible without admin login
@@ -1536,13 +1325,6 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onTrackVisit={trackPublicVisit}
         onTrackDownload={(folderId, mediaId) => recordDownloadCounter(folderId, mediaId)}
-        onDemoProofingSubmit={(selection) => {
-          setDemoProofing((prev) => {
-            const next = [selection, ...prev];
-            saveDemoProofing(next);
-            return next;
-          });
-        }}
       />
     );
   }
@@ -1561,7 +1343,6 @@ export default function App() {
       <WorkspaceLoadingScreen
         stage={workspaceLoadingStage || 'ready'}
         user={session.user}
-        mode={session.mode}
       />
     );
   }
@@ -1581,10 +1362,6 @@ export default function App() {
           setRoute({ kind: 'workspace', module: 'dashboard' });
           syncUrlPath('/dashboard');
         }}
-        onPreviewSampleGallery={(slug) => {
-          setRoute({ kind: 'public', slug });
-          syncUrlPath(`/f/${encodeURIComponent(slug)}`);
-        }}
       />
     );
   }
@@ -1594,8 +1371,9 @@ export default function App() {
     return (
       <LoginPage
         theme={theme}
+        sessionNotice={idleLogoutNotice}
+        onDismissNotice={() => setIdleLogoutNotice(null)}
         onToggleTheme={toggleTheme}
-        onDemoLogin={handleDemoLogin}
         onFirebaseSuccess={handleFirebaseSuccess}
       />
     );
@@ -1606,12 +1384,7 @@ export default function App() {
     activeModule === 'folders' && openedFolderId
       ? activeFolders.find((f) => f.id === openedFolderId) || null
       : null;
-  const pageMeta = openedFolder
-    ? {
-        title: openedFolder.name,
-        subtitle: `/f/${openedFolder.slug}`,
-      }
-    : MODULE_META[activeModule];
+  const pageMeta = MODULE_META[activeModule];
   const fbUserAccount: UserAccount = {
     id: session.user.id,
     email: session.user.email,
@@ -1672,33 +1445,37 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingFolder(null);
-                  setFolderModalOpen(true);
-                }}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] hover:bg-zinc-50 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>Folder Baru</span>
-              </button>
+              {activeModule !== 'folders' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFolder(null);
+                      setFolderModalOpen(true);
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] hover:bg-zinc-50 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>Folder Baru</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => handleOpenUpload()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Unggah</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenUpload()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Unggah</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </header>
 
         {/* Active Module Body */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {fbLoading && session.mode === 'firebase' && activeFolders.length === 0 ? (
+          {fbLoading && activeFolders.length === 0 ? (
             <div className="py-20 flex flex-col items-center justify-center gap-3 text-xs text-[#6B7280]">
               <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
               <span>Menghubungkan data Cloud Firestore...</span>
@@ -1708,7 +1485,6 @@ export default function App() {
               {activeModule === 'dashboard' && (
                 <DashboardOverview
                   theme={theme}
-                  mode={session.mode}
                   activeFolders={activeFolders}
                   activeMedia={activeMedia}
                   activities={activities}
@@ -1725,56 +1501,10 @@ export default function App() {
 
               {activeModule === 'folders' &&
                 (openedFolder ? (
-                  <div className="space-y-5">
-                    <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => setOpenedFolderId(null)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:bg-zinc-100 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors shrink-0 cursor-pointer"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                          <span>Semua Folder</span>
-                        </button>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <h2 className="text-sm sm:text-base font-semibold text-[#111827] dark:text-[#F4F4F5] truncate">
-                              {openedFolder.name}
-                            </h2>
-                            <StatusBadge status={openedFolder.status} compact />
-                          </div>
-                          <p className="text-[11px] font-mono text-[#6B7280] dark:text-[#71717A] truncate">
-                            /f/{openedFolder.slug}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyShareLink(openedFolder)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 cursor-pointer"
-                        >
-                          {copiedFolderId === openedFolder.id ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>{copiedFolderId === openedFolder.id ? 'Disalin' : 'Salin Tautan'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingFolder(openedFolder);
-                            setFolderModalOpen(true);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
-                      </div>
-                    </div>
+                  <div className="space-y-4 sm:space-y-5 pb-20">
+                    <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5] truncate">
+                      {openedFolder.name}
+                    </h2>
 
                     <MediaGalleryView
                       activeFolders={activeFolders}
@@ -1782,7 +1512,7 @@ export default function App() {
                       selectedFolderFilter={openedFolder.id}
                       hideFolderFilter
                       onChangeFolderFilter={(folderId) =>
-                        setOpenedFolderId(folderId === 'all' ? null : folderId)
+                        folderId === 'all' ? closeFolderDetail() : openFolderDetail(folderId)
                       }
                       onOpenUpload={(folderId) => handleOpenUpload(folderId)}
                       onOpenLightbox={(media) => setLightboxMedia(media)}
@@ -1801,6 +1531,7 @@ export default function App() {
                       setEditingFolder(null);
                       setFolderModalOpen(true);
                     }}
+                    onUploadMedia={() => handleOpenUpload()}
                     onEditFolder={(folder) => {
                       setEditingFolder(folder);
                       setFolderModalOpen(true);
@@ -1862,7 +1593,6 @@ export default function App() {
       {/* Create / Edit Folder Modal */}
       <FolderCreateEditModal
         isOpen={folderModalOpen}
-        mode={session.mode}
         editingFolder={editingFolder}
         onClose={() => {
           setFolderModalOpen(false);
@@ -1879,45 +1609,29 @@ export default function App() {
         onCopyLink={handleCopyShareLink}
       />
 
-      {/* Demo Workspace Drag & Drop Upload Modal */}
-      <MediaUploadDropModal
-        isOpen={demoUploadOpen}
-        folders={activeFolders}
-        initialFolderId={uploadInitialFolderId}
-        onClose={() => setDemoUploadOpen(false)}
-        onCreateFolderRequested={() => {
-          setDemoUploadOpen(false);
-          setEditingFolder(null);
-          setFolderModalOpen(true);
-        }}
-        onUploadFiles={handleDemoUploadFiles}
-      />
-
       {/* Firebase + Telegram RAW Converter Upload Modal */}
-      {session.mode === 'firebase' && (
-        <UploadModal
-          isOpen={fbUploadOpen}
-          user={fbUserAccount}
-          adminToken={session.token || ''}
-          folders={fbRawFolders.filter((f) => !f.deletedAt)}
-          initialFolderId={uploadInitialFolderId}
-          telegramStatus={telegramStatus}
-          onClose={() => setFbUploadOpen(false)}
-          onFolderCreated={(created) => {
-            setFbRawFolders((prev) => [created, ...prev]);
-          }}
-          onUploadComplete={(folderId) => {
-            void loadFirebaseWorkspace(session.user!.id);
-            recordCloudActivity(
-              session.user!.id,
-              'upload',
-              'Foto baru diunggah ke penyimpanan Telegram',
-              folderId
-            );
-            showToast('Unggahan ke Bot Telegram selesai.');
-          }}
-        />
-      )}
+      <UploadModal
+        isOpen={fbUploadOpen}
+        user={fbUserAccount}
+        adminToken={session.token || ''}
+        folders={fbRawFolders.filter((f) => !f.deletedAt)}
+        initialFolderId={uploadInitialFolderId}
+        telegramStatus={telegramStatus}
+        onClose={() => setFbUploadOpen(false)}
+        onFolderCreated={(created) => {
+          setFbRawFolders((prev) => [created, ...prev]);
+        }}
+        onUploadComplete={(folderId) => {
+          void loadFirebaseWorkspace(session.user!.id);
+          recordCloudActivity(
+            session.user!.id,
+            'upload',
+            'Foto baru diunggah ke penyimpanan Telegram',
+            folderId
+          );
+          showToast('Unggahan ke Bot Telegram selesai.');
+        }}
+      />
 
       {/* Lightbox Media Preview */}
       <MediaLightboxModal
@@ -1933,11 +1647,116 @@ export default function App() {
         onSetAsFolderCover={handleSetAsFolderCover}
       />
 
+      {/* Floating Action Menu inside Opened Folder */}
+      {openedFolder && !lightboxMedia && (
+        <>
+          {floatingMenuOpen && (
+            <div
+              onClick={() => setFloatingMenuOpen(false)}
+              className="fixed inset-0 z-30 bg-black/20 dark:bg-black/40 backdrop-blur-[1px]"
+              aria-hidden="true"
+            />
+          )}
+
+          <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end">
+            {floatingMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Menu aksi folder"
+                className="mb-3 w-64 rounded-2xl bg-white/95 dark:bg-[#16161B]/95 backdrop-blur-md border border-[#E6E8EC] dark:border-[#27272F] shadow-2xl overflow-hidden"
+              >
+                <div className="px-4 py-3 border-b border-[#E6E8EC] dark:border-[#232329]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#111827] dark:text-[#F4F4F5] truncate">
+                      {openedFolder.name}
+                    </span>
+                    <StatusBadge status={openedFolder.status} compact />
+                  </div>
+                  <p className="text-[11px] font-mono text-[#6B7280] dark:text-[#71717A] truncate mt-0.5">
+                    /f/{openedFolder.slug}
+                  </p>
+                </div>
+
+                <div className="p-1.5 space-y-0.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setFloatingMenuOpen(false);
+                      handleOpenUpload(openedFolder.id);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4 text-[#4F46E5] dark:text-[#818CF8]" />
+                    <span>Unggah Foto</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleCopyShareLink(openedFolder);
+                      setFloatingMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    {copiedFolderId === openedFolder.id ? (
+                      <Check className="w-4 h-4 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-4 h-4 text-[#6B7280] dark:text-[#A1A1AA]" />
+                    )}
+                    <span>{copiedFolderId === openedFolder.id ? 'Tautan Disalin' : 'Salin Tautan'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setFloatingMenuOpen(false);
+                      setEditingFolder(openedFolder);
+                      setFolderModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Edit3 className="w-4 h-4 text-[#6B7280] dark:text-[#A1A1AA]" />
+                    <span>Edit Folder</span>
+                  </button>
+
+                  <div className="my-1 border-t border-[#E6E8EC] dark:border-[#232329]" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={closeFolderDetail}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4 text-[#6B7280] dark:text-[#A1A1AA]" />
+                    <span>Semua Folder</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setFloatingMenuOpen((v) => !v)}
+              aria-expanded={floatingMenuOpen}
+              aria-label={floatingMenuOpen ? 'Tutup menu folder' : 'Buka menu folder'}
+              className="w-12 h-12 rounded-full bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] shadow-lg shadow-black/25 dark:shadow-black/50 border border-white/10 dark:border-black/10 flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+            >
+              {floatingMenuOpen ? <X className="w-5 h-5" /> : <MoreVertical className="w-5 h-5" />}
+            </button>
+          </div>
+        </>
+      )}
+
       {/* In-page Toast Notification */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] text-xs font-medium shadow-xl border border-white/10 dark:border-black/10"
+          className={`fixed right-5 z-50 px-4 py-2.5 rounded-xl bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] text-xs font-medium shadow-xl border border-white/10 dark:border-black/10 ${
+            openedFolder ? 'bottom-20' : 'bottom-5'
+          }`}
         >
           {toast}
         </div>

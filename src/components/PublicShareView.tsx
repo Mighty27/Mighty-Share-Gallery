@@ -15,13 +15,15 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Columns3,
   Copy,
   Download,
   Eye,
   EyeOff,
   FolderLock,
-  Grid2x2,
+  Grid3x3,
   Heart,
+  Info,
   KeyRound,
   LayoutGrid,
   List,
@@ -44,20 +46,18 @@ import {
   verifyFolderPin,
 } from '../services/firestoreGallery';
 import {
-  hashWorkspaceSecret,
   isFolderExpired,
-  loadDemoWorkspaceState,
   mapFolderItemToPrdFolder,
   mapPhotoItemToMediaItem,
   type ThemeMode,
 } from '../services/workspaceService';
 import {
   formatExifLine,
+  formatExifOverlayLine,
   type ExifSummary,
   type Folder,
   type FolderItem,
   type MediaItem,
-  type ProofingSelection,
   type WorkspaceSettings,
 } from '../types';
 import {
@@ -70,7 +70,40 @@ import { buildStoreZipBlob, type ZipEntryInput } from '../utils/zipDownload';
 import { ProtectedImage } from './ProtectedImage';
 import { StatusBadge } from './StatusBadge';
 
-type PublicViewMode = 'grid4' | 'full' | 'list';
+type PublicViewMode = 'single' | 'grid' | 'compact' | 'masonry' | 'list';
+
+const PUBLIC_VIEW_MODE_STORAGE_KEY = 'ms_public_media_view_mode';
+const PUBLIC_INFO_SUPPORTED_MODES = new Set<PublicViewMode>(['single', 'grid', 'masonry']);
+
+function loadStoredPublicViewMode(): PublicViewMode {
+  try {
+    const raw = localStorage.getItem(PUBLIC_VIEW_MODE_STORAGE_KEY);
+    if (
+      raw === 'single' ||
+      raw === 'grid' ||
+      raw === 'compact' ||
+      raw === 'masonry' ||
+      raw === 'list'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'grid';
+}
+
+const PUBLIC_VIEW_MODE_OPTIONS: Array<{
+  id: PublicViewMode;
+  label: string;
+  icon: typeof LayoutGrid;
+}> = [
+  { id: 'single', label: '1 Foto', icon: Square },
+  { id: 'grid', label: 'Grid', icon: LayoutGrid },
+  { id: 'compact', label: 'Padat', icon: Grid3x3 },
+  { id: 'masonry', label: 'Kolase', icon: Columns3 },
+  { id: 'list', label: 'Daftar', icon: List },
+];
 
 interface PublicShareViewProps {
   slug: string;
@@ -79,7 +112,6 @@ interface PublicShareViewProps {
   onToggleTheme: () => void;
   onTrackVisit: (folderId: string) => void;
   onTrackDownload: (folderId: string, mediaId: string) => void;
-  onDemoProofingSubmit?: (selection: ProofingSelection) => void;
 }
 
 export function PublicShareView({
@@ -89,7 +121,6 @@ export function PublicShareView({
   onToggleTheme,
   onTrackVisit,
   onTrackDownload,
-  onDemoProofingSubmit,
 }: PublicShareViewProps) {
   const [loading, setLoading] = useState(true);
   const [folder, setFolder] = useState<Folder | null>(null);
@@ -102,12 +133,33 @@ export function PublicShareView({
   const [showPassword, setShowPassword] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
-  const [viewMode, setViewMode] = useState<PublicViewMode>('grid4');
+  const [viewMode, setViewMode] = useState<PublicViewMode>(() => loadStoredPublicViewMode());
+  const [showExifInfo, setShowExifInfo] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDownloading, setBulkDownloading] = useState(false);
   const [lightboxItem, setLightboxItem] = useState<MediaItem | null>(null);
   const [showExifDetail, setShowExifDetail] = useState(true);
+
+  const isExifOverlayVisible = showExifInfo && PUBLIC_INFO_SUPPORTED_MODES.has(viewMode);
+
+  const handleToggleExifInfo = () => {
+    setShowExifInfo((prev) => {
+      const next = !prev;
+      if (next && !PUBLIC_INFO_SUPPORTED_MODES.has(viewMode)) {
+        setViewMode('grid');
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PUBLIC_VIEW_MODE_STORAGE_KEY, viewMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [viewMode]);
   const [inspectedExif, setInspectedExif] = useState<ExifSummary | null>(null);
   const [inspectingExif, setInspectingExif] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -148,7 +200,7 @@ export function PublicShareView({
     onTrackVisit(folderId);
   };
 
-  // Load folder: Firestore FIRST so local demo slugs never hijack cloud links
+  // Load folder directly from Firestore
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -161,21 +213,10 @@ export function PublicShareView({
     trackedVisitFolderRef.current = null;
 
     (async () => {
-      // 1. Try Firestore cloud lookup first
-      let foundCloud = false;
       try {
         const fbFolder = await getFolderBySlug(slug, null);
         if (!active) return;
-        if (fbFolder) {
-          foundCloud = true;
-          // Respect soft delete (Trash) across devices
-          if (fbFolder.deletedAt) {
-            setFolder(null);
-            setFirestoreFolder(null);
-            setLoading(false);
-            return;
-          }
-
+        if (fbFolder && !fbFolder.deletedAt) {
           setFirestoreFolder(fbFolder);
           const mapped = mapFolderItemToPrdFolder(fbFolder);
           setFolder(mapped);
@@ -212,35 +253,12 @@ export function PublicShareView({
           return;
         }
       } catch {
-        // Offline or Firestore unavailable — fall through to Demo workspace lookup
+        // Firestore unavailable or folder inaccessible
       }
 
-      if (foundCloud || !active) return;
-
-      // 2. Fallback to local Demo workspace
-      const demoState = loadDemoWorkspaceState();
-      const demoMatch = demoState.folders.find(
-        (f) => f.slug === slug && !f.deletedAt
-      );
-      if (demoMatch) {
-        setFolder(demoMatch);
-        setFirestoreFolder(null);
-        if (isFolderExpired(demoMatch.expiresAt)) {
-          setExpired(true);
-          setLoading(false);
-          return;
-        }
-        if (demoMatch.status === 'public') {
-          const items = demoState.media.filter(
-            (m) => m.folderId === demoMatch.id && !m.deletedAt
-          );
-          setMedia(items);
-          setUnlocked(true);
-          recordVisitOnce(demoMatch.id, false);
-        }
-      } else {
-        setFolder(null);
-      }
+      if (!active) return;
+      setFirestoreFolder(null);
+      setFolder(null);
       setLoading(false);
     })();
 
@@ -345,39 +363,23 @@ export function PublicShareView({
     setPinError(null);
 
     try {
-      if (firestoreFolder) {
-        const key = await verifyFolderPin(firestoreFolder.id, passwordInput.trim());
-        if (!key) {
-          setPinError('Kata sandi salah. Silakan periksa kembali.');
-          return;
-        }
-        const photos = await listFolderPhotos(firestoreFolder.id, key);
-        setMedia(
-          photos
-            .filter((p) => !p.deletedAt)
-            .map((p) => mapPhotoItemToMediaItem(p))
-        );
-        setUnlocked(true);
-        recordVisitOnce(firestoreFolder.id, true);
+      if (!firestoreFolder) {
+        setPinError('Folder tidak tersedia.');
         return;
       }
-
-      // Demo mode strict hash verification (reject empty passwordHash or raw bypass except explicit seeded demo hash)
-      if (!folder.passwordHash) {
-        setPinError('Folder demo ini belum memiliki kata sandi yang valid.');
-        return;
-      }
-      const candidateHash = await hashWorkspaceSecret(folder.id, passwordInput.trim());
-      const isSeededDemo = folder.id.startsWith('fld_demo_') && folder.passwordHash === passwordInput.trim();
-      if (folder.passwordHash !== candidateHash && !isSeededDemo) {
+      const key = await verifyFolderPin(firestoreFolder.id, passwordInput.trim());
+      if (!key) {
         setPinError('Kata sandi salah. Silakan periksa kembali.');
         return;
       }
-
-      const demoState = loadDemoWorkspaceState();
-      setMedia(demoState.media.filter((m) => m.folderId === folder.id && !m.deletedAt));
+      const photos = await listFolderPhotos(firestoreFolder.id, key);
+      setMedia(
+        photos
+          .filter((p) => !p.deletedAt)
+          .map((p) => mapPhotoItemToMediaItem(p))
+      );
       setUnlocked(true);
-      recordVisitOnce(folder.id, false);
+      recordVisitOnce(firestoreFolder.id, true);
     } catch {
       setPinError('Gagal memverifikasi kata sandi.');
     } finally {
@@ -524,25 +526,16 @@ export function PublicShareView({
 
     setSubmittingProof(true);
     try {
-      if (firestoreFolder) {
-        await submitProofingSelection({
-          folderId: firestoreFolder.id,
-          clientName: cleanName,
-          note: cleanNote,
-          photoIds,
-          photoTitles,
-        });
-      } else {
-        onDemoProofingSubmit?.({
-          id: `prf_${Date.now()}`,
-          folderId: folder.id,
-          clientName: cleanName,
-          note: cleanNote,
-          photoIds,
-          photoTitles,
-          createdAt: new Date().toISOString(),
-        });
+      if (!firestoreFolder) {
+        throw new Error('Folder cloud tidak ditemukan.');
       }
+      await submitProofingSelection({
+        folderId: firestoreFolder.id,
+        clientName: cleanName,
+        note: cleanNote,
+        photoIds,
+        photoTitles,
+      });
 
       try {
         await navigator.clipboard.writeText(photoTitles.join('\n'));
@@ -827,29 +820,52 @@ export function PublicShareView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center p-1 rounded-lg bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329]">
-                  {(
-                    [
-                      ['grid4', '4×4 Grid', Grid2x2],
-                      ['full', 'Full Grid', LayoutGrid],
-                      ['list', 'List', List],
-                    ] as const
-                  ).map(([id, label, Icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setViewMode(id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                        viewMode === id
-                          ? 'bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827]'
-                          : 'text-[#6B7280] dark:text-[#71717A]'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">{label}</span>
-                    </button>
-                  ))}
+                <div
+                  role="group"
+                  aria-label="Pilih tipe tampilan grid"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-[#F3F4F6] dark:bg-[#18181C] border border-[#E6E8EC] dark:border-[#232329]"
+                >
+                  {PUBLIC_VIEW_MODE_OPTIONS.map((opt) => {
+                    const Icon = opt.icon;
+                    const active = viewMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setViewMode(opt.id)}
+                        aria-pressed={active}
+                        title={`Tampilan ${opt.label}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-white dark:bg-[#121215] text-[#111827] dark:text-[#F4F4F5] shadow-xs'
+                            : 'text-[#6B7280] dark:text-[#71717A] hover:text-[#111827] dark:hover:text-[#F4F4F5]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden sm:inline">{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleExifInfo}
+                  aria-pressed={showExifInfo}
+                  title={
+                    showExifInfo
+                      ? 'Nonaktifkan info EXIF foto'
+                      : 'Tampilkan info EXIF foto (1 Foto, Grid 2–4, Kolase 2–4)'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer transition-colors ${
+                    showExifInfo
+                      ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-xs'
+                      : 'bg-white dark:bg-[#121215] border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] hover:border-[#4F46E5]/50'
+                  }`}
+                >
+                  <Info className="w-3.5 h-3.5 shrink-0" />
+                  <span>Info</span>
+                </button>
 
                 {allowProofing && favoriteIds.size > 0 && (
                   <>
@@ -950,6 +966,147 @@ export function PublicShareView({
                   ? 'Belum ada foto yang ditandai favorit.'
                   : 'Folder ini belum memiliki foto.'}
               </div>
+            ) : viewMode === 'single' ? (
+              /* Mode 0: Single Photo Large Showcase (1 photo per row, natural aspect ratio) */
+              <div className="grid grid-cols-1 gap-4 sm:gap-5 max-w-3xl mx-auto">
+                {displayedMedia.map((item) => {
+                  const selected = selectedIds.has(item.id);
+                  const fav = favoriteIds.has(item.id);
+                  return (
+                    <article
+                      key={item.id}
+                      onPointerDown={(e) => startLongPress(item.id, e)}
+                      onPointerMove={moveLongPress}
+                      onPointerUp={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className={`bg-white dark:bg-[#121215] border rounded-xl overflow-hidden group transition-colors select-none ${
+                        selected && selectionMode
+                          ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/40'
+                          : 'border-[#E6E8EC] dark:border-[#232329]'
+                      }`}
+                    >
+                      <div
+                        onClick={() => {
+                          if (suppressClickIdRef.current === item.id) {
+                            suppressClickIdRef.current = null;
+                            return;
+                          }
+                          if (selectionMode) {
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(item.id)) next.delete(item.id);
+                              else next.add(item.id);
+                              return next;
+                            });
+                          } else {
+                            setLightboxItem(item);
+                          }
+                        }}
+                        className="w-full bg-[#F3F4F6] dark:bg-[#18181C] relative overflow-hidden cursor-pointer block"
+                      >
+                        {item.telegramFileId || item.thumbTelegramFileId ? (
+                          <ProtectedImage
+                            photoId={item.id}
+                            telegramFileId={item.telegramFileId}
+                            thumbTelegramFileId={item.thumbTelegramFileId}
+                            assetUrl={
+                              item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
+                                ? item.thumbnailUrl
+                                : undefined
+                            }
+                            thumbMode
+                            alt={item.title}
+                            className="w-full h-auto block object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.01]"
+                          />
+                        ) : (
+                          <img
+                            src={item.thumbnailUrl || item.url}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-auto block object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.01]"
+                          />
+                        )}
+
+                        {effectiveSettings.autoWatermark && (
+                          <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/45 text-[10px] text-white/85 pointer-events-none">
+                            {effectiveSettings.workspaceName}
+                          </span>
+                        )}
+
+                        {isExifOverlayVisible && (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 pt-12 px-3.5 pb-3 sm:px-5 sm:pb-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent text-left">
+                            <p className="text-[11px] sm:text-xs font-mono tabular-nums text-white/90 leading-snug line-clamp-2">
+                              {formatExifOverlayLine(item)}
+                            </p>
+                            <p className="text-sm sm:text-base font-semibold text-white truncate mt-1">
+                              {item.title}
+                            </p>
+                          </div>
+                        )}
+
+                        {allowProofing && !selectionMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(item.id);
+                            }}
+                            aria-label={fav ? `Hapus favorit ${item.title}` : `Favorit ${item.title}`}
+                            className="absolute top-2.5 right-2.5 p-2 rounded-full bg-black/45 backdrop-blur-xs text-white hover:bg-black/65 cursor-pointer"
+                          >
+                            <Heart className={`w-4 h-4 ${fav ? 'fill-rose-500 text-rose-500' : ''}`} />
+                          </button>
+                        )}
+
+                        {selectionMode && (
+                          <span
+                            className={`absolute top-2.5 right-2.5 w-6 h-6 rounded flex items-center justify-center text-white ${
+                              selected ? 'bg-[#4F46E5]' : 'bg-black/45 border border-white/60'
+                            }`}
+                          >
+                            {selected && <Check className="w-4 h-4" />}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-3 sm:p-4 space-y-2">
+                        {!isExifOverlayVisible ? (
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => (selectionMode ? undefined : setLightboxItem(item))}
+                              className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] truncate cursor-pointer hover:underline block w-full text-left"
+                            >
+                              {item.title}
+                            </button>
+                            <p className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate mt-0.5">
+                              {item.dimensions} · {item.sizeMb.toFixed(1)} MB
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate">
+                            {item.dimensions} · {item.sizeMb.toFixed(1)} MB
+                          </p>
+                        )}
+
+                        {!selectionMode && effectiveSettings.allowOriginalDownload && (
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E6E8EC] dark:border-[#232329]">
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadOne(item)}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4F46E5] dark:text-[#6366F1] hover:underline cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Unduh</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             ) : viewMode === 'list' ? (
               <div className="divide-y divide-[#E6E8EC] dark:divide-[#232329] bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl overflow-hidden">
                 {displayedMedia.map((item) => {
@@ -1043,14 +1200,9 @@ export function PublicShareView({
                   );
                 })}
               </div>
-            ) : (
-              <div
-                className={
-                  viewMode === 'grid4'
-                    ? 'grid grid-cols-4 gap-1.5 sm:gap-3'
-                    : 'columns-1 sm:columns-2 lg:columns-3 gap-5 space-y-5'
-                }
-              >
+            ) : viewMode === 'compact' ? (
+              /* Mode 2: Compact Contact Sheet Mosaic (4-col mobile, up to 6-col desktop) */
+              <div className="grid grid-cols-4 sm:grid-cols-5 xl:grid-cols-6 gap-1.5 sm:gap-2.5">
                 {displayedMedia.map((item) => {
                   const selected = selectedIds.has(item.id);
                   const fav = favoriteIds.has(item.id);
@@ -1078,11 +1230,11 @@ export function PublicShareView({
                           setLightboxItem(item);
                         }
                       }}
-                      className={`relative overflow-hidden bg-[#F3F4F6] dark:bg-[#18181C] cursor-pointer select-none ${
-                        viewMode === 'grid4'
-                          ? 'aspect-square rounded-lg sm:rounded-xl'
-                          : 'break-inside-avoid rounded-2xl border border-[#E6E8EC] dark:border-[#232329]'
-                      } ${selected && selectionMode ? 'ring-2 ring-[#4F46E5]' : ''}`}
+                      className={`group relative aspect-square rounded-lg sm:rounded-xl overflow-hidden bg-[#F3F4F6] dark:bg-[#18181C] border cursor-pointer select-none transition-all ${
+                        selected && selectionMode
+                          ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/50'
+                          : 'border-[#E6E8EC] dark:border-[#232329]'
+                      }`}
                     >
                       {item.telegramFileId || item.thumbTelegramFileId ? (
                         <ProtectedImage
@@ -1096,27 +1248,19 @@ export function PublicShareView({
                           }
                           thumbMode
                           alt={item.title}
-                          className={
-                            viewMode === 'grid4'
-                              ? 'w-full h-full object-cover pointer-events-none'
-                              : 'w-full h-auto object-cover pointer-events-none'
-                          }
+                          className="w-full h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.04]"
                         />
                       ) : (
                         <img
                           src={item.thumbnailUrl || item.url}
                           alt={item.title}
                           referrerPolicy="no-referrer"
-                          className={
-                            viewMode === 'grid4'
-                              ? 'w-full h-full object-cover pointer-events-none'
-                              : 'w-full h-auto object-cover pointer-events-none'
-                          }
+                          className="w-full h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.04]"
                         />
                       )}
 
                       {effectiveSettings.autoWatermark && (
-                        <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-black/45 text-[9px] text-white/85 pointer-events-none">
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/45 text-[9px] text-white/85 pointer-events-none">
                           {effectiveSettings.workspaceName}
                         </span>
                       )}
@@ -1129,7 +1273,7 @@ export function PublicShareView({
                             toggleFavorite(item.id);
                           }}
                           aria-label={fav ? `Hapus favorit ${item.title}` : `Favorit ${item.title}`}
-                          className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 p-1.5 rounded-full bg-black/45 backdrop-blur-xs text-white hover:bg-black/65 cursor-pointer"
+                          className="absolute top-1.5 right-1.5 p-1.5 rounded-full bg-black/45 backdrop-blur-xs text-white hover:bg-black/65 cursor-pointer"
                         >
                           <Heart className={`w-3.5 h-3.5 ${fav ? 'fill-rose-500 text-rose-500' : ''}`} />
                         </button>
@@ -1137,13 +1281,289 @@ export function PublicShareView({
 
                       {selectionMode && (
                         <span
-                          className={`absolute top-2 right-2 w-5 h-5 rounded flex items-center justify-center text-white ${
-                            selected ? 'bg-[#4F46E5]' : 'bg-black/40 border border-white/60'
+                          className={`absolute top-1.5 right-1.5 w-5 h-5 rounded flex items-center justify-center text-white ${
+                            selected ? 'bg-[#4F46E5]' : 'bg-black/45 border border-white/60'
                           }`}
                         >
                           {selected && <Check className="w-3.5 h-3.5" />}
                         </span>
                       )}
+                    </article>
+                  );
+                })}
+              </div>
+            ) : viewMode === 'masonry' ? (
+              /* Mode 3: Natural Aspect Ratio Masonry Showcase (matches MediaGalleryView) */
+              <div className="columns-2 sm:columns-3 xl:columns-4 gap-2.5 sm:gap-4">
+                {displayedMedia.map((item) => {
+                  const selected = selectedIds.has(item.id);
+                  const fav = favoriteIds.has(item.id);
+                  return (
+                    <article
+                      key={item.id}
+                      onPointerDown={(e) => startLongPress(item.id, e)}
+                      onPointerMove={moveLongPress}
+                      onPointerUp={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className={`break-inside-avoid mb-2.5 sm:mb-4 bg-white dark:bg-[#121215] border rounded-xl overflow-hidden group transition-colors select-none ${
+                        selected && selectionMode
+                          ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/40'
+                          : 'border-[#E6E8EC] dark:border-[#232329]'
+                      }`}
+                    >
+                      <div
+                        onClick={() => {
+                          if (suppressClickIdRef.current === item.id) {
+                            suppressClickIdRef.current = null;
+                            return;
+                          }
+                          if (selectionMode) {
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(item.id)) next.delete(item.id);
+                              else next.add(item.id);
+                              return next;
+                            });
+                          } else {
+                            setLightboxItem(item);
+                          }
+                        }}
+                        className="w-full bg-[#F3F4F6] dark:bg-[#18181C] relative overflow-hidden cursor-pointer block"
+                      >
+                        {item.telegramFileId || item.thumbTelegramFileId ? (
+                          <ProtectedImage
+                            photoId={item.id}
+                            telegramFileId={item.telegramFileId}
+                            thumbTelegramFileId={item.thumbTelegramFileId}
+                            assetUrl={
+                              item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
+                                ? item.thumbnailUrl
+                                : undefined
+                            }
+                            thumbMode
+                            alt={item.title}
+                            className="w-full h-auto block object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.02]"
+                          />
+                        ) : (
+                          <img
+                            src={item.thumbnailUrl || item.url}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-auto block object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.02]"
+                          />
+                        )}
+
+                        {effectiveSettings.autoWatermark && (
+                          <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/45 text-[9px] text-white/85 pointer-events-none">
+                            {effectiveSettings.workspaceName}
+                          </span>
+                        )}
+
+                        {isExifOverlayVisible && (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 pt-10 px-2.5 pb-2.5 sm:px-3.5 sm:pb-3 bg-gradient-to-t from-black/90 via-black/55 to-transparent text-left">
+                            <p className="text-[10px] sm:text-[11px] font-mono tabular-nums text-white/90 leading-snug line-clamp-2">
+                              {formatExifOverlayLine(item)}
+                            </p>
+                            <p className="text-xs sm:text-sm font-semibold text-white truncate mt-1">
+                              {item.title}
+                            </p>
+                          </div>
+                        )}
+
+                        {allowProofing && !selectionMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(item.id);
+                            }}
+                            aria-label={fav ? `Hapus favorit ${item.title}` : `Favorit ${item.title}`}
+                            className="absolute top-2 right-2 p-1.5 rounded-full bg-black/45 backdrop-blur-xs text-white hover:bg-black/65 cursor-pointer"
+                          >
+                            <Heart className={`w-3.5 h-3.5 ${fav ? 'fill-rose-500 text-rose-500' : ''}`} />
+                          </button>
+                        )}
+
+                        {selectionMode && (
+                          <span
+                            className={`absolute top-2 right-2 w-5 h-5 rounded flex items-center justify-center text-white ${
+                              selected ? 'bg-[#4F46E5]' : 'bg-black/45 border border-white/60'
+                            }`}
+                          >
+                            {selected && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 sm:p-3 space-y-1.5">
+                        {!isExifOverlayVisible && (
+                          <button
+                            type="button"
+                            onClick={() => (selectionMode ? undefined : setLightboxItem(item))}
+                            className="text-xs font-medium text-[#111827] dark:text-[#F4F4F5] truncate cursor-pointer hover:underline block w-full text-left"
+                          >
+                            {item.title}
+                          </button>
+                        )}
+                        <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate">
+                          {item.dimensions} · {item.sizeMb.toFixed(1)} MB
+                        </p>
+
+                        {!selectionMode && effectiveSettings.allowOriginalDownload && (
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#E6E8EC] dark:border-[#232329]">
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadOne(item)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] dark:text-[#6366F1] hover:underline cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Unduh</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              /* Mode 1 (Default): Clean Balanced Grid 2–4 (2-col mobile, 3-col tablet, 4-col desktop) */
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
+                {displayedMedia.map((item) => {
+                  const selected = selectedIds.has(item.id);
+                  const fav = favoriteIds.has(item.id);
+                  return (
+                    <article
+                      key={item.id}
+                      onPointerDown={(e) => startLongPress(item.id, e)}
+                      onPointerMove={moveLongPress}
+                      onPointerUp={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className={`bg-white dark:bg-[#121215] border rounded-xl overflow-hidden flex flex-col justify-between group transition-colors select-none ${
+                        selected && selectionMode
+                          ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/40'
+                          : 'border-[#E6E8EC] dark:border-[#232329]'
+                      }`}
+                    >
+                      <div
+                        onClick={() => {
+                          if (suppressClickIdRef.current === item.id) {
+                            suppressClickIdRef.current = null;
+                            return;
+                          }
+                          if (selectionMode) {
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(item.id)) next.delete(item.id);
+                              else next.add(item.id);
+                              return next;
+                            });
+                          } else {
+                            setLightboxItem(item);
+                          }
+                        }}
+                        className="aspect-[4/3] w-full bg-[#F3F4F6] dark:bg-[#18181C] relative overflow-hidden cursor-pointer block"
+                      >
+                        {item.telegramFileId || item.thumbTelegramFileId ? (
+                          <ProtectedImage
+                            photoId={item.id}
+                            telegramFileId={item.telegramFileId}
+                            thumbTelegramFileId={item.thumbTelegramFileId}
+                            assetUrl={
+                              item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
+                                ? item.thumbnailUrl
+                                : undefined
+                            }
+                            thumbMode
+                            alt={item.title}
+                            className="w-full h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        ) : (
+                          <img
+                            src={item.thumbnailUrl || item.url}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        )}
+
+                        {effectiveSettings.autoWatermark && (
+                          <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/45 text-[9px] text-white/85 pointer-events-none">
+                            {effectiveSettings.workspaceName}
+                          </span>
+                        )}
+
+                        {isExifOverlayVisible && (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 pt-10 px-2.5 pb-2.5 sm:px-3.5 sm:pb-3 bg-gradient-to-t from-black/90 via-black/55 to-transparent text-left">
+                            <p className="text-[10px] sm:text-[11px] font-mono tabular-nums text-white/90 leading-snug line-clamp-2">
+                              {formatExifOverlayLine(item)}
+                            </p>
+                            <p className="text-xs sm:text-sm font-semibold text-white truncate mt-1">
+                              {item.title}
+                            </p>
+                          </div>
+                        )}
+
+                        {allowProofing && !selectionMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(item.id);
+                            }}
+                            aria-label={fav ? `Hapus favorit ${item.title}` : `Favorit ${item.title}`}
+                            className="absolute top-2 right-2 p-1.5 rounded-full bg-black/45 backdrop-blur-xs text-white hover:bg-black/65 cursor-pointer"
+                          >
+                            <Heart className={`w-3.5 h-3.5 ${fav ? 'fill-rose-500 text-rose-500' : ''}`} />
+                          </button>
+                        )}
+
+                        {selectionMode && (
+                          <span
+                            className={`absolute top-2 right-2 w-5 h-5 rounded flex items-center justify-center text-white ${
+                              selected ? 'bg-[#4F46E5]' : 'bg-black/45 border border-white/60'
+                            }`}
+                          >
+                            {selected && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 sm:p-3.5 space-y-2">
+                        {!isExifOverlayVisible ? (
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => (selectionMode ? undefined : setLightboxItem(item))}
+                              className="text-xs font-semibold text-[#111827] dark:text-[#F4F4F5] truncate cursor-pointer hover:underline block w-full text-left"
+                            >
+                              {item.title}
+                            </button>
+                            <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate mt-0.5">
+                              {item.dimensions} · {item.sizeMb.toFixed(1)} MB
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate">
+                            {item.dimensions} · {item.sizeMb.toFixed(1)} MB
+                          </p>
+                        )}
+
+                        {!selectionMode && effectiveSettings.allowOriginalDownload && (
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E6E8EC] dark:border-[#232329]">
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadOne(item)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] dark:text-[#6366F1] hover:underline cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Unduh</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </article>
                   );
                 })}

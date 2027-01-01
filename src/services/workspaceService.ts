@@ -1,16 +1,7 @@
-import {
-  DEFAULT_WORKSPACE_SETTINGS,
-  DEMO_WORKSPACE_CREDENTIALS,
-  INITIAL_DEMO_ACTIVITIES,
-  INITIAL_DEMO_FOLDERS,
-  INITIAL_DEMO_MEDIA,
-} from '../data/mockWorkspace';
 import type {
-  ActivityLog,
   AnalyticsEventRecord,
   AnalyticsRange,
   AnalyticsSeriesPoint,
-  AuthSession,
   Folder,
   FolderItem,
   FolderStatus,
@@ -20,32 +11,91 @@ import type {
 } from '../types';
 
 const THEME_STORAGE_KEY = 'mightyshare_theme_v1';
-const DEMO_SESSION_KEY = 'mightyshare_demo_session_v1';
-const DEMO_DATA_KEY = 'mightyshare_demo_workspace_v1';
 const SETTINGS_KEY_PREFIX = 'mightyshare_settings_v1_';
-const FB_OVERLAY_PREFIX = 'mightyshare_fb_overlay_v1_';
+export const LAST_ACTIVITY_STORAGE_KEY = 'mightyshare_last_activity_v1';
+export const IDLE_LOGOUT_TIMEOUT_MS = 30 * 60 * 1000; // 30 menit
+
+export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
+  workspaceName: 'Mighty Share Workspace',
+  shareDomain: 'mightyshare.id',
+  allowOriginalDownload: true,
+  autoWatermark: false,
+  defaultExpiryDays: 0,
+  trashRetentionDays: 30,
+  storageLimitMb: 5120,
+  allowClientProofing: true,
+};
 
 export type ThemeMode = 'light' | 'dark';
 
-export interface DemoWorkspaceState {
-  folders: Folder[];
-  media: MediaItem[];
-  activities: ActivityLog[];
+export function getLastSessionActivity(): number | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
-export interface FirebaseOverlayState {
-  trashedFolders: Record<string, Folder>;
-  trashedMedia: Record<string, MediaItem>;
-  folderMetrics: Record<string, { visits: number; downloads: number }>;
-  mediaDownloads: Record<string, number>;
-  privateFolderIds: Record<string, boolean>;
-  activities: ActivityLog[];
+export function touchSessionActivity(nowMs = Date.now()): number {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowMs));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return nowMs;
 }
 
-export async function hashWorkspaceSecret(folderId: string, secret: string): Promise<string> {
-  const payload = new TextEncoder().encode(`mightyshare-secret:${folderId}:${secret.trim()}`);
-  const digest = await crypto.subtle.digest('SHA-256', payload);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+export function clearSessionActivity(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function isIdleSessionExpired(
+  timeoutMs = IDLE_LOGOUT_TIMEOUT_MS,
+  nowMs = Date.now()
+): boolean {
+  const last = getLastSessionActivity();
+  if (last === null) return false;
+  return nowMs - last >= timeoutMs;
+}
+
+export function purgeLegacyDemoStorage(): void {
+  if (typeof window === 'undefined') return;
+  const legacyKeys = [
+    'mightyshare_demo_session_v1',
+    'mightyshare_demo_workspace_v1',
+    'mightyshare_demo_proofing_v1',
+    'mightyshare_settings_v1_usr_demo_studio',
+    'mightyshare_settings_v1_demo',
+  ];
+  try {
+    for (const key of legacyKeys) {
+      window.localStorage.removeItem(key);
+      window.sessionStorage.removeItem(key);
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('mightyshare_fb_overlay_v1_')) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage access errors
+  }
 }
 
 export function slugifyWorkspaceName(input: string): string {
@@ -82,57 +132,6 @@ export function persistTheme(theme: ThemeMode): void {
   }
 }
 
-export function getStoredDemoSession(): AuthSession | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw =
-      window.localStorage.getItem(DEMO_SESSION_KEY) ||
-      window.sessionStorage.getItem(DEMO_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthSession;
-    return parsed?.isAuthenticated && parsed.user ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveDemoSession(remember: boolean): AuthSession {
-  const session: AuthSession = {
-    isAuthenticated: true,
-    mode: 'demo',
-    user: {
-      id: 'usr_demo_studio',
-      name: DEMO_WORKSPACE_CREDENTIALS.name,
-      email: DEMO_WORKSPACE_CREDENTIALS.email,
-      role: 'admin',
-    },
-    token: 'demo-workspace-token',
-  };
-  try {
-    const serialized = JSON.stringify(session);
-    if (remember) {
-      window.localStorage.setItem(DEMO_SESSION_KEY, serialized);
-      window.sessionStorage.removeItem(DEMO_SESSION_KEY);
-    } else {
-      window.sessionStorage.setItem(DEMO_SESSION_KEY, serialized);
-      window.localStorage.removeItem(DEMO_SESSION_KEY);
-    }
-  } catch {
-    // ignore
-  }
-  return session;
-}
-
-export function clearDemoSession(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(DEMO_SESSION_KEY);
-    window.sessionStorage.removeItem(DEMO_SESSION_KEY);
-  } catch {
-    // ignore
-  }
-}
-
 export function loadWorkspaceSettings(userId: string): WorkspaceSettings {
   if (typeof window === 'undefined') return DEFAULT_WORKSPACE_SETTINGS;
   try {
@@ -148,94 +147,6 @@ export function saveWorkspaceSettings(userId: string, settings: WorkspaceSetting
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(`${SETTINGS_KEY_PREFIX}${userId}`, JSON.stringify(settings));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadDemoWorkspaceState(): DemoWorkspaceState {
-  if (typeof window === 'undefined') {
-    return {
-      folders: INITIAL_DEMO_FOLDERS,
-      media: INITIAL_DEMO_MEDIA,
-      activities: INITIAL_DEMO_ACTIVITIES,
-    };
-  }
-  try {
-    const raw = window.localStorage.getItem(DEMO_DATA_KEY);
-    if (!raw) {
-      const seed: DemoWorkspaceState = {
-        folders: INITIAL_DEMO_FOLDERS,
-        media: INITIAL_DEMO_MEDIA,
-        activities: INITIAL_DEMO_ACTIVITIES,
-      };
-      window.localStorage.setItem(DEMO_DATA_KEY, JSON.stringify(seed));
-      return seed;
-    }
-    const parsed = JSON.parse(raw) as Partial<DemoWorkspaceState>;
-    return {
-      folders: Array.isArray(parsed.folders) ? parsed.folders : INITIAL_DEMO_FOLDERS,
-      media: Array.isArray(parsed.media) ? parsed.media : INITIAL_DEMO_MEDIA,
-      activities: Array.isArray(parsed.activities) ? parsed.activities : INITIAL_DEMO_ACTIVITIES,
-    };
-  } catch {
-    return {
-      folders: INITIAL_DEMO_FOLDERS,
-      media: INITIAL_DEMO_MEDIA,
-      activities: INITIAL_DEMO_ACTIVITIES,
-    };
-  }
-}
-
-export function saveDemoWorkspaceState(state: DemoWorkspaceState): { ok: boolean; error?: string } {
-  if (typeof window === 'undefined') return { ok: true };
-  try {
-    window.localStorage.setItem(DEMO_DATA_KEY, JSON.stringify(state));
-    return { ok: true };
-  } catch (err) {
-    const isQuota =
-      err instanceof DOMException &&
-      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
-    return {
-      ok: false,
-      error: isQuota
-        ? 'Kuota penyimpanan lokal browser (5 MB) penuh. Gunakan akun Firebase + Telegram untuk unggahan penuh.'
-        : 'Gagal menyimpan perubahan workspace lokal.',
-    };
-  }
-}
-
-export function loadFirebaseOverlay(userId: string): FirebaseOverlayState {
-  const empty: FirebaseOverlayState = {
-    trashedFolders: {},
-    trashedMedia: {},
-    folderMetrics: {},
-    mediaDownloads: {},
-    privateFolderIds: {},
-    activities: [],
-  };
-  if (typeof window === 'undefined') return empty;
-  try {
-    const raw = window.localStorage.getItem(`${FB_OVERLAY_PREFIX}${userId}`);
-    if (!raw) return empty;
-    const parsed = JSON.parse(raw) as Partial<FirebaseOverlayState>;
-    return {
-      trashedFolders: parsed.trashedFolders || {},
-      trashedMedia: parsed.trashedMedia || {},
-      folderMetrics: parsed.folderMetrics || {},
-      mediaDownloads: parsed.mediaDownloads || {},
-      privateFolderIds: parsed.privateFolderIds || {},
-      activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-    };
-  } catch {
-    return empty;
-  }
-}
-
-export function saveFirebaseOverlay(userId: string, state: FirebaseOverlayState): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(`${FB_OVERLAY_PREFIX}${userId}`, JSON.stringify(state));
   } catch {
     // ignore
   }

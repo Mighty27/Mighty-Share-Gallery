@@ -31,7 +31,7 @@ export interface PhotoItem {
   fileSize: number;
   width: number | null;
   height: number | null;
-  storageProvider: 'telegram' | 'local' | 'showcase' | string;
+  storageProvider: 'telegram' | 'showcase' | string;
   telegramFileId?: string;
   thumbTelegramFileId?: string;
   assetUrl?: string;
@@ -104,7 +104,7 @@ export type AnalyticsRange = '7d' | '30d' | '12m';
 
 export interface AuthSession {
   isAuthenticated: boolean;
-  mode: 'demo' | 'firebase';
+  mode: 'firebase';
   user: {
     id: string;
     name: string;
@@ -227,5 +227,37 @@ export function formatExifLine(exif?: ExifSummary): string {
   if (exif.aperture) parts.push(exif.aperture);
   if (exif.shutterSpeed) parts.push(exif.shutterSpeed);
   if (exif.iso) parts.push(`ISO ${exif.iso}`);
+  return parts.join(' · ');
+}
+
+export function formatExifOverlayLine(
+  item: Pick<MediaItem, 'originalFilename' | 'originalFormat' | 'title' | 'dimensions' | 'sizeMb' | 'exif'>
+): string {
+  const fileLabel =
+    item.originalFilename?.trim() ||
+    (item.originalFormat ? `${item.title}.${item.originalFormat.toLowerCase()}` : item.title);
+  const exif = item.exif;
+  const parts: string[] = [];
+  if (fileLabel) parts.push(fileLabel);
+
+  const make = exif?.make?.trim();
+  const model = exif?.model?.trim();
+  const cameraLabel = model
+    ? make && !model.toLowerCase().startsWith(make.toLowerCase())
+      ? `${make} ${model}`
+      : model
+    : make || '';
+  if (cameraLabel) parts.push(cameraLabel);
+  if (exif?.focalLength) parts.push(exif.focalLength);
+  if (exif?.aperture) parts.push(exif.aperture);
+  if (exif?.shutterSpeed) parts.push(exif.shutterSpeed);
+  if (typeof exif?.iso === 'number' && exif.iso > 0) parts.push(`ISO ${exif.iso}`);
+
+  if (parts.length <= 1) {
+    if (item.dimensions) parts.push(item.dimensions);
+    if (Number.isFinite(item.sizeMb) && item.sizeMb > 0) {
+      parts.push(`${item.sizeMb.toFixed(1)} MB`);
+    }
+  }
   return parts.join(' · ');
 }

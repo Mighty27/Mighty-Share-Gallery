@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   ArrowRight,
+  Clock,
   Eye,
   EyeOff,
   FolderKanban,
@@ -15,15 +16,15 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
-import { DEMO_WORKSPACE_CREDENTIALS } from '../data/mockWorkspace';
 import { auth, googleProvider, syncUserProfileToFirestore } from '../firebase';
-import type { ThemeMode } from '../services/workspaceService';
+import { touchSessionActivity, type ThemeMode } from '../services/workspaceService';
 import type { AuthSession } from '../types';
 
 interface LoginPageProps {
   theme: ThemeMode;
+  sessionNotice?: string | null;
+  onDismissNotice?: () => void;
   onToggleTheme: () => void;
-  onDemoLogin: (remember: boolean) => AuthSession;
   onFirebaseSuccess: (session: AuthSession) => void;
 }
 
@@ -47,7 +48,7 @@ function mapFirebaseAuthError(err: unknown): string {
     case 'auth/too-many-requests':
       return 'Terlalu banyak percobaan gagal. Coba beberapa saat lagi.';
     case 'auth/operation-not-allowed':
-      return 'Login Email/Password belum aktif di Firebase Console. Gunakan Akun Demo atau Masuk dengan Google.';
+      return 'Login Email/Password belum aktif di Firebase Console. Silakan masuk menggunakan Google.';
     case 'auth/popup-closed-by-user':
       return 'Jendela masuk Google ditutup sebelum selesai.';
     case 'auth/popup-blocked':
@@ -63,8 +64,9 @@ function mapFirebaseAuthError(err: unknown): string {
 
 export function LoginPage({
   theme,
+  sessionNotice,
+  onDismissNotice,
   onToggleTheme,
-  onDemoLogin,
   onFirebaseSuccess,
 }: LoginPageProps) {
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
@@ -87,7 +89,7 @@ export function LoginPage({
     const trimmedPass = password.trim();
 
     if (!trimmedId) {
-      setError('Masukkan email atau username Anda.');
+      setError('Masukkan email Anda.');
       return;
     }
     if (!trimmedPass) {
@@ -95,21 +97,6 @@ export function LoginPage({
       return;
     }
 
-    // Direct Demo Workspace match
-    const matchesDemoUser =
-      trimmedId.toLowerCase() === DEMO_WORKSPACE_CREDENTIALS.email ||
-      trimmedId.toLowerCase() === DEMO_WORKSPACE_CREDENTIALS.username;
-
-    if (authTab === 'login' && matchesDemoUser) {
-      if (trimmedPass !== DEMO_WORKSPACE_CREDENTIALS.password) {
-        setError('Kata sandi tidak cocok. Silakan periksa kembali.');
-        return;
-      }
-      onDemoLogin(rememberMe);
-      return;
-    }
-
-    // Real Firebase Auth flow
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedId.toLowerCase())) {
       setError('Format email tidak valid. Gunakan alamat email yang terdaftar.');
       return;
@@ -119,6 +106,8 @@ export function LoginPage({
       return;
     }
 
+    onDismissNotice?.();
+    touchSessionActivity();
     setLoading(true);
     try {
       if (authTab === 'register') {
@@ -132,6 +121,7 @@ export function LoginPage({
         await updateProfile(cred.user, { displayName: cleanName });
         await syncUserProfileToFirestore(cred.user, cleanName);
         const token = await cred.user.getIdToken(true);
+        touchSessionActivity();
         onFirebaseSuccess({
           isAuthenticated: true,
           mode: 'firebase',
@@ -154,6 +144,7 @@ export function LoginPage({
         const resolvedEmail = (cred.user.email || trimmedId).toLowerCase();
         const resolvedName =
           cred.user.displayName?.trim() || resolvedEmail.split('@')[0] || 'Creator';
+        touchSessionActivity();
         onFirebaseSuccess({
           isAuthenticated: true,
           mode: 'firebase',
@@ -175,6 +166,8 @@ export function LoginPage({
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    onDismissNotice?.();
+    touchSessionActivity();
     setGoogleLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
@@ -183,6 +176,7 @@ export function LoginPage({
       const resolvedEmail = (cred.user.email || '').toLowerCase();
       const resolvedName =
         cred.user.displayName?.trim() || resolvedEmail.split('@')[0] || 'Creator';
+      touchSessionActivity();
       onFirebaseSuccess({
         isAuthenticated: true,
         mode: 'firebase',
@@ -199,14 +193,6 @@ export function LoginPage({
     } finally {
       setGoogleLoading(false);
     }
-  };
-
-  const handleInstantDemo = () => {
-    setError(null);
-    setAuthTab('login');
-    setIdentifier(DEMO_WORKSPACE_CREDENTIALS.email);
-    setPassword(DEMO_WORKSPACE_CREDENTIALS.password);
-    onDemoLogin(rememberMe);
   };
 
   return (
@@ -297,9 +283,19 @@ export function LoginPage({
                 {authTab === 'login' ? 'Masuk ke Workspace' : 'Buat Akun Workspace'}
               </h1>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A] leading-relaxed">
-                Gunakan akun demo untuk mencoba seluruh fitur dashboard atau masuk dengan Firebase Anda.
+                Masuk dengan akun Firebase atau Google Anda untuk mengelola folder dan galeri klien.
               </p>
             </div>
+
+            {sessionNotice && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 px-3.5 py-2.5 text-xs rounded-lg bg-amber-50 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200 border border-amber-200 dark:border-amber-800/60 leading-relaxed"
+              >
+                <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>{sessionNotice}</span>
+              </div>
+            )}
 
             {/* Auth Mode Switch */}
             <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329]">
@@ -360,12 +356,12 @@ export function LoginPage({
                   htmlFor="login-identifier"
                   className="block text-xs font-medium text-[#111827] dark:text-[#F4F4F5] mb-1.5"
                 >
-                  Email atau Username
+                  Alamat Email
                 </label>
                 <input
                   id="login-identifier"
-                  type="text"
-                  autoComplete="username"
+                  type="email"
+                  autoComplete="email"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder="nama@studio.id"
@@ -442,53 +438,42 @@ export function LoginPage({
               </button>
             </form>
 
-            {/* Quick Demo & Google Divider */}
+            {/* Google Sign-In */}
             <div className="space-y-3 pt-1">
               <div className="flex items-center gap-3">
                 <div className="flex-1 h-px bg-[#E6E8EC] dark:bg-[#232329]" />
                 <span className="text-[11px] text-[#6B7280] dark:text-[#71717A]">
-                  akses cepat &amp; cloud
+                  atau masuk dengan
                 </span>
                 <div className="flex-1 h-px bg-[#E6E8EC] dark:bg-[#232329]" />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleInstantDemo}
-                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-900/60 hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  Masuk Akun Demo
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleGoogleSignIn}
-                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-white dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] border border-[#E6E8EC] dark:border-[#232329] hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                    />
-                  </svg>
-                  <span>{googleLoading ? 'Menghubungkan...' : 'Google Cloud'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleGoogleSignIn}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium rounded-lg bg-white dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] border border-[#E6E8EC] dark:border-[#232329] hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>{googleLoading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
+              </button>
             </div>
           </div>
         </div>

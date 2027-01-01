@@ -6,7 +6,6 @@ export type WorkspaceLoadStage = 'checking_session' | 'loading_workspace' | 'rea
 interface WorkspaceLoadingScreenProps {
   stage: WorkspaceLoadStage;
   user?: UserAccount | null;
-  mode?: 'firebase' | 'demo';
 }
 
 const STAGE_STEPS: { id: WorkspaceLoadStage; label: string }[] = [
@@ -26,7 +25,7 @@ function getStageIndex(stage: WorkspaceLoadStage): number {
   }
 }
 
-function getStageCopy(stage: WorkspaceLoadStage, mode?: 'firebase' | 'demo'): {
+function getStageCopy(stage: WorkspaceLoadStage): {
   title: string;
   subtitle: string;
   progress: number;
@@ -41,10 +40,7 @@ function getStageCopy(stage: WorkspaceLoadStage, mode?: 'firebase' | 'demo'): {
     case 'loading_workspace':
       return {
         title: 'Memuat ruang kerja',
-        subtitle:
-          mode === 'demo'
-            ? 'Menyiapkan folder contoh, media, dan pengaturan workspace.'
-            : 'Menyinkronkan daftar folder, foto, dan analitik dari Cloud Firestore.',
+        subtitle: 'Menyinkronkan daftar folder, foto, dan analitik dari Cloud Firestore.',
         progress: 0.72,
       };
     case 'ready':
@@ -59,10 +55,9 @@ function getStageCopy(stage: WorkspaceLoadStage, mode?: 'firebase' | 'demo'): {
 export function WorkspaceLoadingScreen({
   stage,
   user,
-  mode,
 }: WorkspaceLoadingScreenProps) {
   const activeIdx = getStageIndex(stage);
-  const { title, subtitle, progress } = getStageCopy(stage, mode);
+  const { title, subtitle, progress } = getStageCopy(stage);
 
   return (
     <div

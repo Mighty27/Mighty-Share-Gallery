@@ -22,7 +22,6 @@ import {
   Lock,
   Percent,
 } from 'lucide-react';
-import { buildAnalyticsSeries } from '../data/mockWorkspace';
 import {
   buildRealAnalyticsSeries,
   computePeriodDelta,
@@ -41,7 +40,6 @@ import { ProtectedImage } from './ProtectedImage';
 
 interface DashboardOverviewProps {
   theme: ThemeMode;
-  mode: 'demo' | 'firebase';
   activeFolders: Folder[];
   activeMedia: MediaItem[];
   activities: ActivityLog[];
@@ -65,7 +63,6 @@ function formatShortIndonesianDate(iso?: string): string {
 
 export function DashboardOverview({
   theme,
-  mode,
   activeFolders,
   activeMedia,
   activities,
@@ -92,20 +89,18 @@ export function DashboardOverview({
   }, [activeFolders]);
 
   const visitDelta = useMemo(
-    () => (mode === 'firebase' ? computePeriodDelta(analyticsEvents, 'visit', 7) : null),
-    [mode, analyticsEvents]
+    () => computePeriodDelta(analyticsEvents, 'visit', 7),
+    [analyticsEvents]
   );
   const downloadDelta = useMemo(
-    () => (mode === 'firebase' ? computePeriodDelta(analyticsEvents, 'download', 7) : null),
-    [mode, analyticsEvents]
+    () => computePeriodDelta(analyticsEvents, 'download', 7),
+    [analyticsEvents]
   );
 
-  const chartData = useMemo(() => {
-    if (mode === 'firebase') {
-      return buildRealAnalyticsSeries(range, analyticsEvents);
-    }
-    return buildAnalyticsSeries(range, kpi.totalVisits, kpi.totalDownloads);
-  }, [mode, range, analyticsEvents, kpi.totalVisits, kpi.totalDownloads]);
+  const chartData = useMemo(
+    () => buildRealAnalyticsSeries(range, analyticsEvents),
+    [range, analyticsEvents]
+  );
 
   const isDark = theme === 'dark';
   const gridColor = isDark ? '#232329' : '#E6E8EC';
@@ -143,9 +138,7 @@ export function DashboardOverview({
             {kpi.totalVisits.toLocaleString('id-ID')}
           </p>
           <p className="text-xs tabular-nums text-[#6B7280] dark:text-[#71717A]">
-            {mode === 'firebase'
-              ? visitDelta?.percentText || 'Menunggu kunjungan tautan publik'
-              : 'Data simulasi workspace demo'}
+            {visitDelta?.percentText || 'Menunggu kunjungan tautan publik'}
           </p>
         </div>
 
@@ -158,9 +151,7 @@ export function DashboardOverview({
             {kpi.totalDownloads.toLocaleString('id-ID')}
           </p>
           <p className="text-xs tabular-nums text-[#6B7280] dark:text-[#71717A]">
-            {mode === 'firebase'
-              ? downloadDelta?.percentText || 'Menunggu unduhan resolusi penuh'
-              : 'Data simulasi workspace demo'}
+            {downloadDelta?.percentText || 'Menunggu unduhan resolusi penuh'}
           </p>
         </div>
 
@@ -201,9 +192,7 @@ export function DashboardOverview({
                 Total Unduhan &amp; Kunjungan
               </h2>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5">
-                {mode === 'firebase'
-                  ? 'Data nyata dari seluruh tautan berbagi folder aktif'
-                  : 'Tren simulasi seluruh folder aktif (mode demo)'}
+                Data nyata dari seluruh tautan berbagi folder aktif
               </p>
             </div>
 

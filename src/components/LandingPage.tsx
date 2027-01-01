@@ -28,7 +28,6 @@ interface LandingPageProps {
   onToggleTheme: () => void;
   onEnterLogin: () => void;
   onOpenDashboard: () => void;
-  onPreviewSampleGallery: (slug: string) => void;
 }
 
 const MODULE_PREVIEWS: {
@@ -114,7 +113,6 @@ export function LandingPage({
   onToggleTheme,
   onEnterLogin,
   onOpenDashboard,
-  onPreviewSampleGallery,
 }: LandingPageProps) {
   const [activeShowcase, setActiveShowcase] = useState<ModuleShowcaseId>('delivery');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
@@ -210,14 +208,13 @@ export function LandingPage({
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onPreviewSampleGallery('ekspedisi-kaldera-bromo')}
+                  <a
+                    href="#fitur"
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium rounded-lg bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <span>Lihat Contoh Galeri Klien</span>
+                    <span>Pelajari Fitur</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
+                  </a>
                 </div>
               </div>
 
@@ -269,16 +266,8 @@ export function LandingPage({
                     <p className="text-xs text-zinc-300 font-mono tabular-nums">
                       L1040821.DNG · Leica M11 · 35 mm · f/8.0 · ISO 64
                     </p>
-                    <p className="text-sm font-semibold">Ekspedisi Kaldera Bromo</p>
+                    <p className="text-sm font-semibold">Arsip Resolusi Penuh dengan EXIF Utuh</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onPreviewSampleGallery('ekspedisi-kaldera-bromo')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-white/95 text-[#111827] hover:bg-white transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <span>Buka /f/ekspedisi-kaldera-bromo</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               </div>
             </div>
@@ -619,7 +608,7 @@ export function LandingPage({
                 Terintegrasi Cloud Firestore &amp; Arsip Media Bot Telegram
               </h2>
               <p className="text-xs sm:text-sm text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                Akun cloud Anda menggunakan autentikasi Firebase (Email/Kata Sandi atau Google), menyimpan indeks metadata dan hak akses folder di Cloud Firestore, serta mengarsipkan foto resolusi penuh dan thumbnail di Bot Telegram pribadi Anda tanpa batasan kompresi media sosial. Tersedia pula mode workspace lokal yang langsung tersimpan di browser untuk pengujian cepat.
+                Akun Anda menggunakan autentikasi Firebase (Email/Kata Sandi atau Google), menyimpan indeks metadata dan hak akses folder di Cloud Firestore, serta mengarsipkan foto resolusi penuh dan thumbnail di Bot Telegram pribadi Anda tanpa batasan kompresi media sosial.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-[#E6E8EC] dark:border-[#232329] text-xs">
                 <div>

@@ -10,6 +10,7 @@ import {
   QrCode,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { isFolderExpired } from '../services/workspaceService';
 import { formatBytes, type Folder, type FolderStatus, type MediaItem } from '../types';
@@ -21,6 +22,7 @@ interface FoldersManagerViewProps {
   activeMedia: MediaItem[];
   copiedFolderId: string | null;
   onCreateFolder: () => void;
+  onUploadMedia: () => void;
   onEditFolder: (folder: Folder) => void;
   onOpenFolder: (folderId: string) => void;
   onCopyShareLink: (folder: Folder) => void;
@@ -33,6 +35,7 @@ export function FoldersManagerView({
   activeMedia,
   copiedFolderId,
   onCreateFolder,
+  onUploadMedia,
   onEditFolder,
   onOpenFolder,
   onCopyShareLink,
@@ -129,14 +132,24 @@ export function FoldersManagerView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onCreateFolder}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <FolderPlus className="w-3.5 h-3.5" />
-          <span>Folder Baru</span>
-        </button>
+        <div className="grid grid-cols-2 md:flex md:items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onCreateFolder}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span>Folder Baru</span>
+          </button>
+          <button
+            type="button"
+            onClick={onUploadMedia}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#121215] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Unggah</span>
+          </button>
+        </div>
       </div>
 
       {/* Folder Cards Grid */}

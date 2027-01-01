@@ -5,7 +5,6 @@ import type { Folder, FolderStatus } from '../types';
 
 interface FolderCreateEditModalProps {
   isOpen: boolean;
-  mode: 'demo' | 'firebase';
   editingFolder: Folder | null;
   onClose: () => void;
   onSubmit: (payload: {
@@ -27,7 +26,6 @@ function isoToDateInput(iso: string | null | undefined): string {
 
 export function FolderCreateEditModal({
   isOpen,
-  mode,
   editingFolder,
   onClose,
   onSubmit,
@@ -43,7 +41,7 @@ export function FolderCreateEditModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isSlugLocked = Boolean(editingFolder && mode === 'firebase');
+  const isSlugLocked = Boolean(editingFolder);
 
   useEffect(() => {
     if (isOpen) {
