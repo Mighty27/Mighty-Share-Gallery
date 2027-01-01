@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onIdTokenChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   ArrowLeft,
   Check,
@@ -79,6 +79,7 @@ import { AnalyticsLinksView } from './components/AnalyticsLinksView';
 import { DashboardOverview } from './components/DashboardOverview';
 import { FolderCreateEditModal } from './components/FolderCreateEditModal';
 import { FoldersManagerView } from './components/FoldersManagerView';
+import { LandingLoadingScreen } from './components/LandingLoadingScreen';
 import { LandingPage } from './components/LandingPage';
 import { LoginPage } from './components/LoginPage';
 import { MediaGalleryView } from './components/MediaGalleryView';
@@ -240,6 +241,7 @@ export default function App() {
 
   const loadedUidRef = useRef<string | null>(null);
   const inFlightUidRef = useRef<string | null>(null);
+  const pendingWelcomeNameRef = useRef<string | null>(null);
   const idleLogoutInProgressRef = useRef(false);
   const routeKindRef = useRef<AppRouteState['kind']>(route.kind);
   routeKindRef.current = route.kind;
@@ -459,6 +461,7 @@ export default function App() {
         clearTransitionTimers();
         loadedUidRef.current = null;
         inFlightUidRef.current = null;
+        pendingWelcomeNameRef.current = null;
         setWorkspaceLoadingStage(null);
         clearSessionActivity();
         purgeLegacyDemoStorage();
@@ -491,10 +494,41 @@ export default function App() {
     [clearTransitionTimers, syncUrlPath]
   );
 
-  // Sync Firebase Auth listener
+  const ensureWorkspaceLoaded = useCallback(
+    (uid: string) => {
+      if (loadedUidRef.current === uid || inFlightUidRef.current === uid) {
+        return;
+      }
+      inFlightUidRef.current = uid;
+      setWorkspaceLoadingStage('loading_workspace');
+      void loadFirebaseWorkspace(uid)
+        .then(() => {
+          if (inFlightUidRef.current !== uid) return;
+          loadedUidRef.current = uid;
+          inFlightUidRef.current = null;
+          const welcomeName = pendingWelcomeNameRef.current;
+          pendingWelcomeNameRef.current = null;
+          scheduleReadyToDashboard(0, () => {
+            if (welcomeName) {
+              showToast(`Masuk sebagai ${welcomeName}.`);
+            }
+          });
+        })
+        .catch(() => {
+          if (inFlightUidRef.current === uid) {
+            inFlightUidRef.current = null;
+            pendingWelcomeNameRef.current = null;
+            setWorkspaceLoadingStage(null);
+          }
+        });
+    },
+    [loadFirebaseWorkspace, scheduleReadyToDashboard, showToast]
+  );
+
+  // Sync Firebase Auth listener (runs once on auth sign-in / sign-out / hydration)
   useEffect(() => {
     let cancelled = false;
-    const unsub = onIdTokenChanged(auth, async (fbUser) => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
         if (isIdleSessionExpired(IDLE_LOGOUT_TIMEOUT_MS)) {
           await performSessionSignOut(
@@ -528,18 +562,8 @@ export default function App() {
           });
           setSettings(loadWorkspaceSettings(fbUser.uid));
           setAuthInitialized(true);
-
-          if (loadedUidRef.current !== fbUser.uid && inFlightUidRef.current !== fbUser.uid) {
-            inFlightUidRef.current = fbUser.uid;
-            setWorkspaceLoadingStage('loading_workspace');
-            await loadFirebaseWorkspace(fbUser.uid);
-            if (cancelled) return;
-            loadedUidRef.current = fbUser.uid;
-            inFlightUidRef.current = null;
-            scheduleReadyToDashboard();
-          }
+          ensureWorkspaceLoaded(fbUser.uid);
         } catch {
-          inFlightUidRef.current = null;
           if (!cancelled) {
             setAuthInitialized(true);
             setWorkspaceLoadingStage(null);
@@ -548,6 +572,7 @@ export default function App() {
       } else {
         loadedUidRef.current = null;
         inFlightUidRef.current = null;
+        pendingWelcomeNameRef.current = null;
         clearSessionActivity();
         purgeLegacyDemoStorage();
         setSession(null);
@@ -559,7 +584,7 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [loadFirebaseWorkspace, performSessionSignOut, scheduleReadyToDashboard]);
+  }, [ensureWorkspaceLoaded, performSessionSignOut]);
 
   // Auto-logout after 30 minutes of user inactivity (supports background tabs, sleep, and multi-tab sync)
   useEffect(() => {
@@ -811,7 +836,6 @@ export default function App() {
 
   const handleFirebaseSuccess = useCallback(
     (fbSession: AuthSession) => {
-      clearTransitionTimers();
       const now = touchSessionActivity();
       lastActivityRef.current = now;
       lastPersistedActivityRef.current = now;
@@ -820,30 +844,24 @@ export default function App() {
       setRoute({ kind: 'workspace', module: 'dashboard' });
       syncUrlPath('/dashboard', true);
 
+      const welcomeName = fbSession.user?.name || 'Kreator';
       const uid = fbSession.user?.id;
       if (uid) {
         setSettings(loadWorkspaceSettings(uid));
-        inFlightUidRef.current = uid;
-        setWorkspaceLoadingStage('loading_workspace');
-        void loadFirebaseWorkspace(uid)
-          .then(() => {
-            loadedUidRef.current = uid;
-            inFlightUidRef.current = null;
-            scheduleReadyToDashboard(0, () => {
-              showToast(`Masuk sebagai ${fbSession.user?.name || 'Kreator'}.`);
-            });
-          })
-          .catch(() => {
-            inFlightUidRef.current = null;
-            setWorkspaceLoadingStage(null);
-          });
+        if (loadedUidRef.current === uid) {
+          showToast(`Masuk sebagai ${welcomeName}.`);
+        } else {
+          pendingWelcomeNameRef.current = welcomeName;
+          ensureWorkspaceLoaded(uid);
+        }
       } else {
+        clearTransitionTimers();
         scheduleReadyToDashboard(150, () => {
-          showToast(`Masuk sebagai ${fbSession.user?.name || 'Kreator'}.`);
+          showToast(`Masuk sebagai ${welcomeName}.`);
         });
       }
     },
-    [clearTransitionTimers, loadFirebaseWorkspace, scheduleReadyToDashboard, syncUrlPath, showToast]
+    [clearTransitionTimers, ensureWorkspaceLoaded, scheduleReadyToDashboard, syncUrlPath, showToast]
   );
 
   const handleLogout = useCallback(async () => {
@@ -1329,9 +1347,14 @@ export default function App() {
     );
   }
 
-  // 2. Auth Session Check Loading Screen — Avoid flashing Landing Page before Firebase confirms session
+  // 2. Initial Load Gate — Separate landing-page loader vs returning-session workspace check
   if (!authInitialized && !session) {
-    return <WorkspaceLoadingScreen stage="checking_session" />;
+    const hasActiveSessionHint =
+      getLastSessionActivity() !== null && !isIdleSessionExpired(IDLE_LOGOUT_TIMEOUT_MS);
+    if (hasActiveSessionHint || route.kind === 'workspace') {
+      return <WorkspaceLoadingScreen stage="checking_session" />;
+    }
+    return <LandingLoadingScreen />;
   }
 
   // 3. Authenticated Transition / Workspace Loading Screen — Direct entry into Dashboard
@@ -1341,7 +1364,7 @@ export default function App() {
   ) {
     return (
       <WorkspaceLoadingScreen
-        stage={workspaceLoadingStage || 'ready'}
+        stage={workspaceLoadingStage || 'loading_workspace'}
         user={session.user}
       />
     );
