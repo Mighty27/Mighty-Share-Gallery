@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onIdTokenChanged, signOut } from 'firebase/auth';
 import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Edit3,
   FolderPlus,
   Loader2,
   Menu,
@@ -86,8 +90,13 @@ import { QrCodeModal } from './components/QrCodeModal';
 import { RawConverterView } from './components/RawConverterView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
+import { StatusBadge } from './components/StatusBadge';
 import { TrashView } from './components/TrashView';
 import { UploadModal } from './components/UploadModal';
+import {
+  WorkspaceLoadingScreen,
+  type WorkspaceLoadStage,
+} from './components/WorkspaceLoadingScreen';
 
 type AppRouteState =
   | { kind: 'landing' }
@@ -107,11 +116,6 @@ const MODULE_META: Record<DashboardModule, { title: string; subtitle: string; pa
     title: 'Manajemen Folder',
     subtitle: 'Kelola tautan berbagi, status akses, kedaluwarsa, dan QR Code folder.',
     path: '/folders',
-  },
-  media: {
-    title: 'Galeri Media',
-    subtitle: 'Telusuri, sortir, edit tag, dan atur seluruh aset visual aktif Anda.',
-    path: '/media',
   },
   converter: {
     title: 'Konverter RAW',
@@ -153,9 +157,8 @@ function parseRouteFromBrowser(): AppRouteState {
     case '/dashboard':
       return { kind: 'workspace', module: 'dashboard' };
     case '/folders':
-      return { kind: 'workspace', module: 'folders' };
     case '/media':
-      return { kind: 'workspace', module: 'media' };
+      return { kind: 'workspace', module: 'folders' };
     case '/converter':
       return { kind: 'workspace', module: 'converter' };
     case '/analytics':
@@ -208,9 +211,17 @@ function saveDemoProofing(items: ProofingSelection[]): void {
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
-  const [route, setRoute] = useState<AppRouteState>(() => parseRouteFromBrowser());
   const [session, setSession] = useState<AuthSession | null>(() => getStoredDemoSession());
+  const [route, setRoute] = useState<AppRouteState>(() => {
+    const parsed = parseRouteFromBrowser();
+    const storedDemo = getStoredDemoSession();
+    if (storedDemo?.isAuthenticated && (parsed.kind === 'landing' || parsed.kind === 'login')) {
+      return { kind: 'workspace', module: 'dashboard' };
+    }
+    return parsed;
+  });
   const [authInitialized, setAuthInitialized] = useState(false);
+  const [workspaceLoadingStage, setWorkspaceLoadingStage] = useState<WorkspaceLoadStage | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Demo Workspace State
@@ -241,7 +252,7 @@ export default function App() {
   );
 
   // Shared UI & Modal State
-  const [mediaFolderFilter, setMediaFolderFilter] = useState<string>('all');
+  const [openedFolderId, setOpenedFolderId] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [editingFolder, setEditingFolder] = useState<Folder | null>(null);
   const [qrFolder, setQrFolder] = useState<Folder | null>(null);
@@ -252,6 +263,9 @@ export default function App() {
   const [copiedFolderId, setCopiedFolderId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const loadedUidRef = useRef<string | null>(null);
+  const inFlightUidRef = useRef<string | null>(null);
+  const transitionTimersRef = useRef<number[]>([]);
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -263,13 +277,45 @@ export default function App() {
     }, 3400);
   }, []);
 
+  const clearTransitionTimers = useCallback(() => {
+    for (const id of transitionTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    transitionTimersRef.current = [];
+  }, []);
+
+  const scheduleReadyToDashboard = useCallback(
+    (delayReadyMs = 0, onComplete?: () => void) => {
+      clearTransitionTimers();
+      if (delayReadyMs > 0) {
+        const t1 = window.setTimeout(() => {
+          setWorkspaceLoadingStage('ready');
+        }, delayReadyMs);
+        const t2 = window.setTimeout(() => {
+          setWorkspaceLoadingStage(null);
+          onComplete?.();
+        }, delayReadyMs + 260);
+        transitionTimersRef.current.push(t1, t2);
+      } else {
+        setWorkspaceLoadingStage('ready');
+        const t = window.setTimeout(() => {
+          setWorkspaceLoadingStage(null);
+          onComplete?.();
+        }, 260);
+        transitionTimersRef.current.push(t);
+      }
+    },
+    [clearTransitionTimers]
+  );
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      clearTransitionTimers();
     };
-  }, []);
+  }, [clearTransitionTimers]);
 
   useEffect(() => {
     persistTheme(theme);
@@ -279,20 +325,30 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const syncUrlPath = useCallback((nextPath: string) => {
+  const syncUrlPath = useCallback((nextPath: string, replace = false) => {
     if (typeof window === 'undefined') return;
     if (window.location.pathname !== nextPath || window.location.search) {
-      window.history.pushState(null, '', nextPath);
+      if (replace) {
+        window.history.replaceState(null, '', nextPath);
+      } else {
+        window.history.pushState(null, '', nextPath);
+      }
     }
   }, []);
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(parseRouteFromBrowser());
+      const next = parseRouteFromBrowser();
+      if (session?.isAuthenticated && (next.kind === 'landing' || next.kind === 'login')) {
+        setRoute({ kind: 'workspace', module: 'dashboard' });
+        syncUrlPath('/dashboard', true);
+        return;
+      }
+      setRoute(next);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [session?.isAuthenticated, syncUrlPath]);
 
   // Load backend runtime & Telegram availability
   useEffect(() => {
@@ -406,10 +462,12 @@ export default function App() {
 
   // Sync Firebase Auth listener
   useEffect(() => {
+    let cancelled = false;
     const unsub = onIdTokenChanged(auth, async (fbUser) => {
       if (fbUser) {
         try {
           const token = await fbUser.getIdToken();
+          if (cancelled) return;
           const email = (fbUser.email || '').toLowerCase();
           const name = fbUser.displayName?.trim() || email.split('@')[0] || 'Kreator';
           syncUserProfileToFirestore(fbUser).catch(() => {});
@@ -420,38 +478,66 @@ export default function App() {
             token,
           });
           setSettings(loadWorkspaceSettings(fbUser.uid));
-          await loadFirebaseWorkspace(fbUser.uid);
+          setAuthInitialized(true);
+
+          if (loadedUidRef.current !== fbUser.uid && inFlightUidRef.current !== fbUser.uid) {
+            inFlightUidRef.current = fbUser.uid;
+            setWorkspaceLoadingStage('loading_workspace');
+            await loadFirebaseWorkspace(fbUser.uid);
+            if (cancelled) return;
+            loadedUidRef.current = fbUser.uid;
+            inFlightUidRef.current = null;
+            scheduleReadyToDashboard();
+          }
         } catch {
-          // ignore
+          inFlightUidRef.current = null;
+          if (!cancelled) {
+            setAuthInitialized(true);
+            setWorkspaceLoadingStage(null);
+          }
         }
       } else {
+        loadedUidRef.current = null;
+        inFlightUidRef.current = null;
         const storedDemo = getStoredDemoSession();
         if (storedDemo) {
           setSession(storedDemo);
           setSettings(loadWorkspaceSettings(storedDemo.user?.id || 'demo'));
         } else {
           setSession(null);
+          setWorkspaceLoadingStage(null);
         }
+        setAuthInitialized(true);
       }
-      setAuthInitialized(true);
     });
-    return () => unsub();
-  }, [loadFirebaseWorkspace]);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [loadFirebaseWorkspace, scheduleReadyToDashboard]);
 
-  // Redirect URL to /login or /dashboard based on authentication
+  // Redirect URL to /dashboard when logged in (never back to landing/login) or /login when logged out
   useEffect(() => {
-    if (route.kind === 'public' || route.kind === 'landing') return;
+    if (route.kind === 'public') return;
     if (!authInitialized && !session) return;
 
-    if (route.kind === 'login' && session?.isAuthenticated) {
+    if (session?.isAuthenticated && (route.kind === 'landing' || route.kind === 'login')) {
       setRoute({ kind: 'workspace', module: 'dashboard' });
-      syncUrlPath('/dashboard');
+      syncUrlPath('/dashboard', true);
+      return;
+    }
+
+    if (session?.isAuthenticated && route.kind === 'workspace') {
+      const targetPath = MODULE_META[route.module].path;
+      if (window.location.pathname === '/' || window.location.pathname === '/beranda' || window.location.pathname === '/login') {
+        syncUrlPath(targetPath, true);
+      }
       return;
     }
 
     if (route.kind === 'workspace' && !session?.isAuthenticated) {
       setRoute({ kind: 'login' });
-      syncUrlPath('/login');
+      syncUrlPath('/login', true);
     }
   }, [route, session, authInitialized, syncUrlPath]);
 
@@ -572,8 +658,18 @@ export default function App() {
   // Navigation Handlers
   const selectModule = useCallback(
     (mod: DashboardModule) => {
+      setOpenedFolderId(null);
       setRoute({ kind: 'workspace', module: mod });
       syncUrlPath(MODULE_META[mod].path);
+    },
+    [syncUrlPath]
+  );
+
+  const openFolderDetail = useCallback(
+    (folderId: string) => {
+      setOpenedFolderId(folderId);
+      setRoute({ kind: 'workspace', module: 'folders' });
+      syncUrlPath(MODULE_META.folders.path);
     },
     [syncUrlPath]
   );
@@ -585,29 +681,55 @@ export default function App() {
       setDemoWorkspace(loadDemoWorkspaceState());
       setDemoProofing(loadDemoProofing());
       setSettings(loadWorkspaceSettings(nextSession.user?.id || 'demo'));
+      setWorkspaceLoadingStage('loading_workspace');
       setRoute({ kind: 'workspace', module: 'dashboard' });
-      syncUrlPath('/dashboard');
-      showToast('Selamat datang di Mighty Share Workspace.');
+      syncUrlPath('/dashboard', true);
+      scheduleReadyToDashboard(320, () => {
+        showToast('Selamat datang di Mighty Share Workspace.');
+      });
       return nextSession;
     },
-    [syncUrlPath, showToast]
+    [syncUrlPath, scheduleReadyToDashboard, showToast]
   );
 
   const handleFirebaseSuccess = useCallback(
     (fbSession: AuthSession) => {
+      clearTransitionTimers();
       setSession(fbSession);
-      if (fbSession.user?.id) {
-        setSettings(loadWorkspaceSettings(fbSession.user.id));
-        void loadFirebaseWorkspace(fbSession.user.id);
-      }
       setRoute({ kind: 'workspace', module: 'dashboard' });
-      syncUrlPath('/dashboard');
-      showToast(`Masuk sebagai ${fbSession.user?.name || 'Kreator'}.`);
+      syncUrlPath('/dashboard', true);
+
+      const uid = fbSession.user?.id;
+      if (uid) {
+        setSettings(loadWorkspaceSettings(uid));
+        inFlightUidRef.current = uid;
+        setWorkspaceLoadingStage('loading_workspace');
+        void loadFirebaseWorkspace(uid)
+          .then(() => {
+            loadedUidRef.current = uid;
+            inFlightUidRef.current = null;
+            scheduleReadyToDashboard(0, () => {
+              showToast(`Masuk sebagai ${fbSession.user?.name || 'Kreator'}.`);
+            });
+          })
+          .catch(() => {
+            inFlightUidRef.current = null;
+            setWorkspaceLoadingStage(null);
+          });
+      } else {
+        scheduleReadyToDashboard(150, () => {
+          showToast(`Masuk sebagai ${fbSession.user?.name || 'Kreator'}.`);
+        });
+      }
     },
-    [loadFirebaseWorkspace, syncUrlPath, showToast]
+    [clearTransitionTimers, loadFirebaseWorkspace, scheduleReadyToDashboard, syncUrlPath, showToast]
   );
 
   const handleLogout = useCallback(async () => {
+    clearTransitionTimers();
+    loadedUidRef.current = null;
+    inFlightUidRef.current = null;
+    setWorkspaceLoadingStage(null);
     clearDemoSession();
     try {
       await signOut(auth);
@@ -615,6 +737,7 @@ export default function App() {
       // ignore if demo mode
     }
     setSession(null);
+    setOpenedFolderId(null);
     setFbRawFolders([]);
     setFbRawPhotos([]);
     setFbAnalyticsEvents([]);
@@ -622,8 +745,8 @@ export default function App() {
     setFbActivities([]);
     setMobileSidebarOpen(false);
     setRoute({ kind: 'login' });
-    syncUrlPath('/login');
-  }, [syncUrlPath]);
+    syncUrlPath('/login', true);
+  }, [clearTransitionTimers, syncUrlPath]);
 
   const handleCopyShareLink = useCallback(
     (folder: Folder) => {
@@ -1424,7 +1547,26 @@ export default function App() {
     );
   }
 
-  // 2. Landing Page (/) — Pengenalan web beserta fitur dan fungsi
+  // 2. Auth Session Check Loading Screen — Avoid flashing Landing Page before Firebase confirms session
+  if (!authInitialized && !session) {
+    return <WorkspaceLoadingScreen stage="checking_session" />;
+  }
+
+  // 3. Authenticated Transition / Workspace Loading Screen — Direct entry into Dashboard
+  if (
+    session?.isAuthenticated &&
+    (route.kind === 'landing' || route.kind === 'login' || workspaceLoadingStage !== null)
+  ) {
+    return (
+      <WorkspaceLoadingScreen
+        stage={workspaceLoadingStage || 'ready'}
+        user={session.user}
+        mode={session.mode}
+      />
+    );
+  }
+
+  // 4. Landing Page (/) — Hanya untuk pengunjung yang belum masuk
   if (route.kind === 'landing') {
     return (
       <LandingPage
@@ -1447,15 +1589,7 @@ export default function App() {
     );
   }
 
-  // 3. Direct Login Gate — Never render Dashboard before authentication succeeds
-  if (!authInitialized && !session) {
-    return (
-      <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#0A0A0B] flex items-center justify-center">
-        <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-      </div>
-    );
-  }
-
+  // 5. Direct Login Gate — Never render Dashboard before authentication succeeds
   if (route.kind === 'login' || !session?.isAuthenticated || !session.user) {
     return (
       <LoginPage
@@ -1468,7 +1602,16 @@ export default function App() {
   }
 
   const activeModule = route.module;
-  const pageMeta = MODULE_META[activeModule];
+  const openedFolder =
+    activeModule === 'folders' && openedFolderId
+      ? activeFolders.find((f) => f.id === openedFolderId) || null
+      : null;
+  const pageMeta = openedFolder
+    ? {
+        title: openedFolder.name,
+        subtitle: `/f/${openedFolder.slug}`,
+      }
+    : MODULE_META[activeModule];
   const fbUserAccount: UserAccount = {
     id: session.user.id,
     email: session.user.email,
@@ -1483,7 +1626,6 @@ export default function App() {
         session={session}
         settings={settings}
         activeFolderCount={activeFolders.length}
-        activeMediaCount={activeMedia.length}
         trashCount={trashCount}
         usedStorageMb={usedStorageMb}
         mobileOpen={mobileSidebarOpen}
@@ -1573,10 +1715,7 @@ export default function App() {
                   analyticsEvents={fbAnalyticsEvents}
                   copiedFolderId={copiedFolderId}
                   onCopyShareLink={handleCopyShareLink}
-                  onOpenFolderInMedia={(folderId) => {
-                    setMediaFolderFilter(folderId);
-                    selectModule('media');
-                  }}
+                  onOpenFolderInMedia={openFolderDetail}
                   onCreateFolder={() => {
                     setEditingFolder(null);
                     setFolderModalOpen(true);
@@ -1584,43 +1723,94 @@ export default function App() {
                 />
               )}
 
-              {activeModule === 'folders' && (
-                <FoldersManagerView
-                  folders={activeFolders}
-                  activeMedia={activeMedia}
-                  copiedFolderId={copiedFolderId}
-                  onCreateFolder={() => {
-                    setEditingFolder(null);
-                    setFolderModalOpen(true);
-                  }}
-                  onEditFolder={(folder) => {
-                    setEditingFolder(folder);
-                    setFolderModalOpen(true);
-                  }}
-                  onOpenFolder={(folderId) => {
-                    setMediaFolderFilter(folderId);
-                    selectModule('media');
-                  }}
-                  onCopyShareLink={handleCopyShareLink}
-                  onOpenQrCode={(folder) => setQrFolder(folder)}
-                  onMoveFolderToTrash={handleMoveFolderToTrash}
-                />
-              )}
+              {activeModule === 'folders' &&
+                (openedFolder ? (
+                  <div className="space-y-5">
+                    <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setOpenedFolderId(null)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:bg-zinc-100 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors shrink-0 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>Semua Folder</span>
+                        </button>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h2 className="text-sm sm:text-base font-semibold text-[#111827] dark:text-[#F4F4F5] truncate">
+                              {openedFolder.name}
+                            </h2>
+                            <StatusBadge status={openedFolder.status} compact />
+                          </div>
+                          <p className="text-[11px] font-mono text-[#6B7280] dark:text-[#71717A] truncate">
+                            /f/{openedFolder.slug}
+                          </p>
+                        </div>
+                      </div>
 
-              {activeModule === 'media' && (
-                <MediaGalleryView
-                  activeFolders={activeFolders}
-                  activeMedia={activeMedia}
-                  selectedFolderFilter={mediaFolderFilter}
-                  onChangeFolderFilter={setMediaFolderFilter}
-                  onOpenUpload={(folderId) => handleOpenUpload(folderId)}
-                  onOpenLightbox={(media) => setLightboxMedia(media)}
-                  onDownloadMedia={handleDownloadMedia}
-                  onMoveMediaToTrash={handleMoveMediaToTrash}
-                  onBulkMoveToTrash={handleBulkMoveToTrash}
-                  onBulkMoveToFolder={handleBulkMoveToFolder}
-                />
-              )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyShareLink(openedFolder)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 cursor-pointer"
+                        >
+                          {copiedFolderId === openedFolder.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedFolderId === openedFolder.id ? 'Disalin' : 'Salin Tautan'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingFolder(openedFolder);
+                            setFolderModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <MediaGalleryView
+                      activeFolders={activeFolders}
+                      activeMedia={activeMedia}
+                      selectedFolderFilter={openedFolder.id}
+                      hideFolderFilter
+                      onChangeFolderFilter={(folderId) =>
+                        setOpenedFolderId(folderId === 'all' ? null : folderId)
+                      }
+                      onOpenUpload={(folderId) => handleOpenUpload(folderId)}
+                      onOpenLightbox={(media) => setLightboxMedia(media)}
+                      onDownloadMedia={handleDownloadMedia}
+                      onMoveMediaToTrash={handleMoveMediaToTrash}
+                      onBulkMoveToTrash={handleBulkMoveToTrash}
+                      onBulkMoveToFolder={handleBulkMoveToFolder}
+                    />
+                  </div>
+                ) : (
+                  <FoldersManagerView
+                    folders={activeFolders}
+                    activeMedia={activeMedia}
+                    copiedFolderId={copiedFolderId}
+                    onCreateFolder={() => {
+                      setEditingFolder(null);
+                      setFolderModalOpen(true);
+                    }}
+                    onEditFolder={(folder) => {
+                      setEditingFolder(folder);
+                      setFolderModalOpen(true);
+                    }}
+                    onOpenFolder={openFolderDetail}
+                    onCopyShareLink={handleCopyShareLink}
+                    onOpenQrCode={(folder) => setQrFolder(folder)}
+                    onMoveFolderToTrash={handleMoveFolderToTrash}
+                  />
+                ))}
 
               {activeModule === 'converter' && <RawConverterView />}
 

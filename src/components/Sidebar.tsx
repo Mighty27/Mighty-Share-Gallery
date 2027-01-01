@@ -3,7 +3,6 @@ import {
   FileImage,
   FolderKanban,
   FolderOpen,
-  Images,
   LayoutDashboard,
   LogOut,
   Settings,
@@ -18,7 +17,7 @@ interface SidebarProps {
   session: AuthSession;
   settings: WorkspaceSettings;
   activeFolderCount: number;
-  activeMediaCount: number;
+  activeMediaCount?: number;
   trashCount: number;
   usedStorageMb: number;
   mobileOpen: boolean;
@@ -32,7 +31,6 @@ export function Sidebar({
   session,
   settings,
   activeFolderCount,
-  activeMediaCount,
   trashCount,
   usedStorageMb,
   mobileOpen,
@@ -50,7 +48,6 @@ export function Sidebar({
   }[] = [
     { id: 'dashboard', label: 'Ringkasan', icon: LayoutDashboard },
     { id: 'folders', label: 'Manajemen Folder', icon: FolderOpen, count: activeFolderCount },
-    { id: 'media', label: 'Galeri Media', icon: Images, count: activeMediaCount },
     { id: 'converter', label: 'Konverter RAW', icon: FileImage },
   ];
 

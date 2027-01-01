@@ -95,7 +95,6 @@ export type FolderStatus = 'public' | 'protected' | 'private';
 export type DashboardModule =
   | 'dashboard'
   | 'folders'
-  | 'media'
   | 'converter'
   | 'analytics'
   | 'trash'

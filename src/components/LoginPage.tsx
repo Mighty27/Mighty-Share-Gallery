@@ -105,11 +105,7 @@ export function LoginPage({
         setError('Kata sandi tidak cocok. Silakan periksa kembali.');
         return;
       }
-      setLoading(true);
-      window.setTimeout(() => {
-        onDemoLogin(rememberMe);
-        setLoading(false);
-      }, 320);
+      onDemoLogin(rememberMe);
       return;
     }
 
@@ -210,11 +206,7 @@ export function LoginPage({
     setAuthTab('login');
     setIdentifier(DEMO_WORKSPACE_CREDENTIALS.email);
     setPassword(DEMO_WORKSPACE_CREDENTIALS.password);
-    setLoading(true);
-    window.setTimeout(() => {
-      onDemoLogin(rememberMe);
-      setLoading(false);
-    }, 320);
+    onDemoLogin(rememberMe);
   };
 
   return (

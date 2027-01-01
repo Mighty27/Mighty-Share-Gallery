@@ -10,15 +10,16 @@ import {
   YAxis,
 } from 'recharts';
 import {
-  ArrowUpRight,
-  Check,
-  Copy,
+  ChevronRight,
   Download,
   Eye,
   FolderLock,
   FolderOpen,
   FolderPlus,
+  Globe,
   Image as ImageIcon,
+  KeyRound,
+  Lock,
   Percent,
 } from 'lucide-react';
 import { buildAnalyticsSeries } from '../data/mockWorkspace';
@@ -28,15 +29,15 @@ import {
   formatRelativeIndonesian,
   type ThemeMode,
 } from '../services/workspaceService';
-import type {
-  ActivityLog,
-  AnalyticsEventRecord,
-  AnalyticsRange,
-  Folder,
-  MediaItem,
+import {
+  formatBytes,
+  type ActivityLog,
+  type AnalyticsEventRecord,
+  type AnalyticsRange,
+  type Folder,
+  type MediaItem,
 } from '../types';
 import { ProtectedImage } from './ProtectedImage';
-import { StatusBadge } from './StatusBadge';
 
 interface DashboardOverviewProps {
   theme: ThemeMode;
@@ -45,10 +46,21 @@ interface DashboardOverviewProps {
   activeMedia: MediaItem[];
   activities: ActivityLog[];
   analyticsEvents: AnalyticsEventRecord[];
-  copiedFolderId: string | null;
-  onCopyShareLink: (folder: Folder) => void;
+  copiedFolderId?: string | null;
+  onCopyShareLink?: (folder: Folder) => void;
   onOpenFolderInMedia: (folderId: string) => void;
   onCreateFolder: () => void;
+}
+
+function formatShortIndonesianDate(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 export function DashboardOverview({
@@ -58,8 +70,6 @@ export function DashboardOverview({
   activeMedia,
   activities,
   analyticsEvents,
-  copiedFolderId,
-  onCopyShareLink,
   onOpenFolderInMedia,
   onCreateFolder,
 }: DashboardOverviewProps) {
@@ -104,11 +114,15 @@ export function DashboardOverview({
   const downloadStroke = isDark ? '#6366F1' : '#4F46E5';
 
   const folderMediaCounts = useMemo(() => {
-    const counts = new Map<string, { count: number; cover?: string; coverItem?: MediaItem }>();
+    const counts = new Map<
+      string,
+      { count: number; totalBytes: number; cover?: string; coverItem?: MediaItem }
+    >();
     for (const m of activeMedia) {
-      const prev = counts.get(m.folderId) || { count: 0 };
+      const prev = counts.get(m.folderId) || { count: 0, totalBytes: 0 };
       counts.set(m.folderId, {
         count: prev.count + 1,
+        totalBytes: prev.totalBytes + Math.round((m.sizeMb || 0) * 1024 * 1024),
         cover: prev.cover || m.thumbnailUrl || m.url,
         coverItem: prev.coverItem || m,
       });
@@ -322,21 +336,26 @@ export function DashboardOverview({
         </div>
       </div>
 
-      {/* Created Folders Table */}
+      {/* Minimalist Interactive Folder List */}
       <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl overflow-hidden">
-        <div className="px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E8EC] dark:border-[#232329]">
-          <div>
-            <h2 className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5]">
-              Daftar Folder yang Dibuat
-            </h2>
-            <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5">
-              Ringkasan folder aktif beserta tautan berbagi dan statistik unduhan
+        <div className="px-4 sm:px-6 py-4 flex items-center justify-between gap-3 border-b border-[#E6E8EC] dark:border-[#232329]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] truncate">
+                Daftar Folder
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] shrink-0">
+                · {activeFolders.length}
+              </span>
+            </div>
+            <p className="text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5 truncate">
+              Ketuk folder untuk langsung membuka isi fotonya
             </p>
           </div>
           <button
             type="button"
             onClick={onCreateFolder}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:bg-zinc-100 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:bg-zinc-100 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
             <span>Folder Baru</span>
@@ -358,112 +377,111 @@ export function DashboardOverview({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E6E8EC] dark:border-[#232329] text-[11px] font-medium text-[#6B7280] dark:text-[#71717A]">
-                  <th className="py-3 pl-5 sm:pl-6 pr-3">Folder</th>
-                  <th className="py-3 px-3">Status</th>
-                  <th className="py-3 px-3 text-right">File</th>
-                  <th className="py-3 px-3 text-right">Kunjungan</th>
-                  <th className="py-3 px-3 text-right">Unduhan</th>
-                  <th className="py-3 pl-3 pr-5 sm:pr-6 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E6E8EC] dark:divide-[#232329] text-xs">
-                {activeFolders.map((folder) => {
-                  const mediaStats = folderMediaCounts.get(folder.id);
-                  const fileCount =
-                    mediaStats?.count ?? folder.firestorePhotoCount ?? 0;
-                  const coverItem = mediaStats?.coverItem;
-                  const thumbUrl = folder.coverUrl || mediaStats?.cover;
+          <div className="divide-y divide-[#E6E8EC] dark:divide-[#232329]">
+            {activeFolders.map((folder) => {
+              const mediaStats = folderMediaCounts.get(folder.id);
+              const fileCount = mediaStats?.count ?? folder.firestorePhotoCount ?? 0;
+              const folderBytes =
+                mediaStats && mediaStats.totalBytes > 0
+                  ? mediaStats.totalBytes
+                  : folder.firestoreBytes ?? 0;
+              const coverItem = mediaStats?.coverItem;
+              const thumbUrl = folder.coverUrl || mediaStats?.cover;
 
-                  return (
-                    <tr
-                      key={folder.id}
-                      className="hover:bg-[#F8F9FA] dark:hover:bg-white/[0.02] transition-colors"
-                    >
-                      <td className="py-3 pl-5 sm:pl-6 pr-3">
-                        <div className="flex items-center gap-3 min-w-[200px]">
-                          <div className="w-9 h-9 rounded-lg bg-[#F3F4F6] dark:bg-[#1E1E24] border border-[#E6E8EC] dark:border-[#232329] overflow-hidden shrink-0 flex items-center justify-center">
-                            {folder.coverTelegramFileId || coverItem?.telegramFileId || coverItem?.thumbTelegramFileId ? (
-                              <ProtectedImage
-                                photoId={coverItem?.id || folder.id}
-                                telegramFileId={coverItem?.telegramFileId || folder.coverTelegramFileId}
-                                thumbTelegramFileId={coverItem?.thumbTelegramFileId || folder.coverTelegramFileId}
-                                thumbMode
-                                alt={folder.name}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : thumbUrl ? (
-                              <img
-                                src={thumbUrl}
-                                alt={folder.name}
-                                referrerPolicy="no-referrer"
-                                loading="lazy"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : folder.status === 'public' ? (
-                              <ImageIcon className="w-4 h-4 text-[#6B7280]" />
-                            ) : (
-                              <FolderLock className="w-4 h-4 text-[#6B7280]" />
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => onOpenFolderInMedia(folder.id)}
-                              className="font-medium text-[#111827] dark:text-[#F4F4F5] hover:underline truncate block text-left cursor-pointer"
-                            >
-                              {folder.name}
-                            </button>
-                            <p className="text-[11px] font-mono text-[#6B7280] dark:text-[#71717A] truncate">
-                              /f/{folder.slug}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-3 px-3">
-                        <StatusBadge status={folder.status} compact />
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-[#111827] dark:text-[#F4F4F5]">
-                        {fileCount}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-[#6B7280] dark:text-[#A1A1AA]">
-                        {folder.visits.toLocaleString('id-ID')}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-[#4F46E5] dark:text-[#6366F1]">
-                        {folder.downloads.toLocaleString('id-ID')}
-                      </td>
-                      <td className="py-3 pl-3 pr-5 sm:pr-6 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onCopyShareLink(folder)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#0A0A0B] hover:bg-zinc-50 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] whitespace-nowrap cursor-pointer"
-                          >
-                            {copiedFolderId === folder.id ? (
-                              <Check className="w-3 h-3 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                            <span>{copiedFolderId === folder.id ? 'Disalin' : 'Salin'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenFolderInMedia(folder.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 whitespace-nowrap cursor-pointer"
-                          >
-                            <span>Buka</span>
-                            <ArrowUpRight className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+              const statusMeta =
+                folder.status === 'public'
+                  ? {
+                      label: 'Publik',
+                      icon: Globe,
+                      className: 'text-emerald-600 dark:text-emerald-400',
+                    }
+                  : folder.status === 'protected'
+                  ? {
+                      label: 'Sandi',
+                      icon: KeyRound,
+                      className: 'text-amber-600 dark:text-amber-400',
+                    }
+                  : {
+                      label: 'Privat',
+                      icon: Lock,
+                      className: 'text-[#6B7280] dark:text-[#A1A1AA]',
+                    };
+              const StatusIcon = statusMeta.icon;
+
+              const createdDateText = formatShortIndonesianDate(folder.createdAt);
+
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  onClick={() => onOpenFolderInMedia(folder.id)}
+                  aria-label={`Buka folder ${folder.name}`}
+                  className="w-full flex items-center gap-3 px-4 sm:px-6 py-3.5 text-left hover:bg-[#F8F9FA] dark:hover:bg-white/[0.025] transition-colors cursor-pointer group"
+                >
+                  {/* Thumbnail */}
+                  <div className="w-11 h-11 rounded-xl bg-[#F3F4F6] dark:bg-[#1E1E24] border border-[#E6E8EC] dark:border-[#232329] overflow-hidden shrink-0 flex items-center justify-center">
+                    {folder.coverTelegramFileId ||
+                    coverItem?.telegramFileId ||
+                    coverItem?.thumbTelegramFileId ? (
+                      <ProtectedImage
+                        photoId={coverItem?.id || folder.id}
+                        telegramFileId={
+                          coverItem?.telegramFileId || folder.coverTelegramFileId
+                        }
+                        thumbTelegramFileId={
+                          coverItem?.thumbTelegramFileId || folder.coverTelegramFileId
+                        }
+                        thumbMode
+                        alt={folder.name}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    ) : thumbUrl ? (
+                      <img
+                        src={thumbUrl}
+                        alt={folder.name}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    ) : folder.status === 'public' ? (
+                      <ImageIcon className="w-4 h-4 text-[#6B7280]" />
+                    ) : (
+                      <FolderLock className="w-4 h-4 text-[#6B7280]" />
+                    )}
+                  </div>
+
+                  {/* Title + Status + Metrics + Created Date */}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs sm:text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] group-hover:text-[#4F46E5] dark:group-hover:text-[#818CF8] truncate transition-colors">
+                        {folder.name}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${statusMeta.className}`}
+                      >
+                        <StatusIcon className="w-3 h-3 shrink-0" />
+                        <span>{statusMeta.label}</span>
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] font-mono tabular-nums text-[#6B7280] dark:text-[#71717A] truncate">
+                      {fileCount} file
+                      {folderBytes > 0 ? ` · ${formatBytes(folderBytes)}` : ''}
+                      {` · ${folder.visits.toLocaleString('id-ID')} lihat`}
+                      {` · ${folder.downloads.toLocaleString('id-ID')} unduh`}
+                    </p>
+
+                    {createdDateText && (
+                      <p className="text-[11px] font-mono tabular-nums text-[#6B7280]/80 dark:text-[#71717A]/80 truncate">
+                        Dibuat {createdDateText}
+                      </p>
+                    )}
+                  </div>
+
+                  <ChevronRight className="w-4 h-4 shrink-0 text-[#6B7280] dark:text-[#71717A] opacity-45 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
