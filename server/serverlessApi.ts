@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
-import firebaseConfig from '../firebase-applet-config.json';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export type ServerlessRuntime = 'vercel' | 'netlify';
+
+export interface ServerlessApiOptions {
+  firebaseProjectId?: string;
+}
 
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -42,6 +47,40 @@ function getClientIp(req: Request): string {
     req.headers.get('x-nf-client-connection-ip') ||
     'unknown'
   );
+}
+
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
+function resolveFirebaseProjectId(overrideId?: string): string {
+  const envCandidates = [
+    overrideId,
+    process.env.FIREBASE_PROJECT_ID,
+    process.env.VITE_FIREBASE_PROJECT_ID,
+  ];
+  for (const val of envCandidates) {
+    const cleaned = cleanEnvValue(val);
+    if (cleaned && cleaned !== 'remixed-project-id') return cleaned;
+  }
+
+  const fileCandidates: Array<string | URL> = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    new URL('../firebase-applet-config.json', import.meta.url),
+  ];
+  for (const target of fileCandidates) {
+    try {
+      if (fs.existsSync(target)) {
+        const parsed = JSON.parse(fs.readFileSync(target, 'utf8')) as { projectId?: string };
+        const cleaned = cleanEnvValue(parsed.projectId);
+        if (cleaned && cleaned !== 'remixed-project-id') return cleaned;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return '';
 }
 
 async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
@@ -86,19 +125,15 @@ function decodeBase64UrlBytes(segment: string): Buffer | null {
   }
 }
 
-async function verifyCallerUid(req: Request): Promise<string | null> {
+async function verifyCallerUid(req: Request, overrideProjectId?: string): Promise<string | null> {
   const authHeader = req.headers.get('authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
-  const projectId = (
-    process.env.FIREBASE_PROJECT_ID ||
-    firebaseConfig?.projectId ||
-    ''
-  ).trim();
-  if (!projectId || projectId === 'remixed-project-id') return null;
+  const projectId = resolveFirebaseProjectId(overrideProjectId);
+  if (!projectId) return null;
 
   const [headerB64, payloadB64, sigB64] = parts;
   const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
@@ -155,20 +190,67 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function getTelegramEnv(): { botToken: string; chatId: string } | null {
-  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
-  const chatId = process.env.TELEGRAM_CHAT_ID?.trim() || '';
-  if (!botToken || !chatId) return null;
-  return { botToken, chatId };
+function readTelegramCredentials(): {
+  botToken: string;
+  chatId: string;
+  missingReason: string | null;
+} {
+  const botToken = cleanEnvValue(
+    process.env.TELEGRAM_BOT_TOKEN ||
+      process.env.TELEGRAM_TOKEN ||
+      process.env.BOT_TOKEN ||
+      process.env.VITE_TELEGRAM_BOT_TOKEN
+  );
+  const chatId = cleanEnvValue(
+    process.env.TELEGRAM_CHAT_ID ||
+      process.env.TELEGRAM_CHANNEL_ID ||
+      process.env.TELEGRAM_GROUP_ID ||
+      process.env.CHAT_ID ||
+      process.env.VITE_TELEGRAM_CHAT_ID
+  );
+
+  if (!botToken && !chatId) {
+    return {
+      botToken: '',
+      chatId: '',
+      missingReason: 'TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID belum terbaca di server.',
+    };
+  }
+  if (!botToken) {
+    return {
+      botToken: '',
+      chatId,
+      missingReason: 'TELEGRAM_BOT_TOKEN belum terbaca di server.',
+    };
+  }
+  if (!chatId) {
+    return {
+      botToken,
+      chatId: '',
+      missingReason: 'TELEGRAM_CHAT_ID belum terbaca di server.',
+    };
+  }
+  return { botToken, chatId, missingReason: null };
 }
 
-async function getTelegramStatus() {
-  const env = getTelegramEnv();
-  if (!env) {
-    return { configured: false, botUsername: null, error: null };
+function getTelegramEnv(): { botToken: string; chatId: string } | null {
+  const creds = readTelegramCredentials();
+  if (!creds.botToken || !creds.chatId) return null;
+  return { botToken: creds.botToken, chatId: creds.chatId };
+}
+
+async function getTelegramStatus(hostLabel: string) {
+  const creds = readTelegramCredentials();
+  if (creds.missingReason) {
+    return {
+      configured: false,
+      botUsername: null,
+      error: `${creds.missingReason} Pastikan Environment Variables diset pada ${hostLabel} lalu Redeploy.`,
+    };
   }
+
   try {
-    const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/getMe`, {
+    const resp = await fetch(`https://api.telegram.org/bot${creds.botToken}/getMe`, {
       signal: AbortSignal.timeout(8000),
     });
     const raw = await resp.text();
@@ -179,9 +261,9 @@ async function getTelegramStatus() {
     };
     if (!data.ok) {
       return {
-        configured: true,
+        configured: false,
         botUsername: null,
-        error: data.description || 'Token Bot Telegram tidak valid.',
+        error: data.description || 'Token Bot Telegram ditolak oleh API Telegram.',
       };
     }
     return {
@@ -208,7 +290,8 @@ function cleanFilename(name: string | null): string {
 
 export async function handleServerlessApiRequest(
   req: Request,
-  runtime: ServerlessRuntime
+  runtime: ServerlessRuntime,
+  options?: ServerlessApiOptions
 ): Promise<Response> {
   const url = new URL(req.url, 'https://localhost');
   const routePath =
@@ -222,8 +305,8 @@ export async function handleServerlessApiRequest(
   }
 
   if (req.method === 'GET' && routePath === '/auth/status') {
-    const uid = await verifyCallerUid(req);
-    const telegram = await getTelegramStatus();
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    const telegram = await getTelegramStatus(hostLabel);
     return jsonResponse({
       role: uid ? 'user' : null,
       user: uid ? { id: uid, email: '', name: '' } : null,
@@ -239,7 +322,7 @@ export async function handleServerlessApiRequest(
       return jsonResponse({ error: 'Terlalu banyak permintaan unggah. Coba sebentar lagi.' }, 429);
     }
 
-    const uid = await verifyCallerUid(req);
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
     if (!uid) {
       return jsonResponse(
         { error: 'Sesi masuk tidak valid atau kedaluwarsa. Silakan masuk ulang.' },
@@ -393,7 +476,7 @@ export async function handleServerlessApiRequest(
       );
     }
 
-    const signingSecret = process.env.MEDIA_SIGNING_SECRET?.trim();
+    const signingSecret = cleanEnvValue(process.env.MEDIA_SIGNING_SECRET);
     const download = url.searchParams.get('download') === '1';
     const isThumb = url.searchParams.get('thumb') === '1';
     if (signingSecret) {
@@ -476,7 +559,6 @@ export async function handleServerlessApiRequest(
       const contentLen = binResp.headers.get('content-length');
       if (contentLen) headers.set('Content-Length', contentLen);
 
-      // Streaming ReadableStream bypasses Vercel's 4.5 MB buffered response ceiling
       return new Response(binResp.body, { status: 200, headers });
     } catch (err) {
       return jsonResponse(

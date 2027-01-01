@@ -483,7 +483,8 @@ export function UploadModal({
             <p className="text-[11px] sm:text-xs text-[#6B7280] dark:text-[#71717A] mt-0.5 truncate">
               {telegramStatus.configured
                 ? `Bot Telegram aktif${telegramStatus.botUsername ? ` (@${telegramStatus.botUsername})` : ''} · ${UPLOAD_CONCURRENCY} paralel`
-                : 'Pastikan TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID aktif di Environment Variables'}
+                : telegramStatus.error ||
+                  'Pastikan TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID aktif di Environment Variables'}
             </p>
           </div>
           <button

@@ -56,8 +56,28 @@ export function SettingsView({
       const [fbRes, apiRes] = await Promise.all([
         checkFirestoreHealth(),
         fetch('/api/auth/status')
-          .then((r) => (r.ok ? (r.json() as Promise<AuthStatus>) : null))
-          .catch(() => null),
+          .then(async (r) => {
+            const contentType = r.headers.get('content-type') || '';
+            if (!r.ok || !contentType.includes('application/json')) {
+              return {
+                telegram: {
+                  configured: false,
+                  botUsername: null,
+                  error: !r.ok
+                    ? `API /api/auth/status gagal (HTTP ${r.status}).`
+                    : 'API /api/auth/status mengembalikan HTML (cek vercel.json / routing).',
+                },
+              } as Partial<AuthStatus>;
+            }
+            return (await r.json()) as AuthStatus;
+          })
+          .catch((err) => ({
+            telegram: {
+              configured: false,
+              botUsername: null,
+              error: err instanceof Error ? err.message : 'Gagal menghubungi server API.',
+            },
+          })),
       ]);
       setFbHealth(fbRes);
       if (apiRes?.telegram) setTgLive(apiRes.telegram);

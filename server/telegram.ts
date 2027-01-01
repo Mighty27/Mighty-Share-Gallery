@@ -12,10 +12,52 @@ fs.mkdirSync(PHOTOS_DIR, { recursive: true });
 fs.mkdirSync(PREVIEWS_DIR, { recursive: true });
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 
-export function isTelegramConfigured(): boolean {
-  return Boolean(
-    process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim()
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
+function getTelegramCredentials(): { botToken: string; chatId: string; missingReason: string | null } {
+  const botToken = cleanEnvValue(
+    process.env.TELEGRAM_BOT_TOKEN ||
+      process.env.TELEGRAM_TOKEN ||
+      process.env.BOT_TOKEN ||
+      process.env.VITE_TELEGRAM_BOT_TOKEN
   );
+  const chatId = cleanEnvValue(
+    process.env.TELEGRAM_CHAT_ID ||
+      process.env.TELEGRAM_CHANNEL_ID ||
+      process.env.TELEGRAM_GROUP_ID ||
+      process.env.CHAT_ID ||
+      process.env.VITE_TELEGRAM_CHAT_ID
+  );
+  if (!botToken && !chatId) {
+    return {
+      botToken: '',
+      chatId: '',
+      missingReason: 'TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID belum terbaca di server.',
+    };
+  }
+  if (!botToken) {
+    return {
+      botToken: '',
+      chatId,
+      missingReason: 'TELEGRAM_BOT_TOKEN belum terbaca di server.',
+    };
+  }
+  if (!chatId) {
+    return {
+      botToken,
+      chatId: '',
+      missingReason: 'TELEGRAM_CHAT_ID belum terbaca di server.',
+    };
+  }
+  return { botToken, chatId, missingReason: null };
+}
+
+export function isTelegramConfigured(): boolean {
+  const creds = getTelegramCredentials();
+  return Boolean(creds.botToken && creds.chatId);
 }
 
 export function resolveSafeStoragePath(relativePath: string): string | null {
@@ -85,9 +127,10 @@ export async function storeConvertedPhoto(
   }
   fs.writeFileSync(previewAbs, previewBuffer);
 
-  if (isTelegramConfigured()) {
-    const botToken = process.env.TELEGRAM_BOT_TOKEN!.trim();
-    const chatId = process.env.TELEGRAM_CHAT_ID!.trim();
+  const tgCreds = getTelegramCredentials();
+  if (tgCreds.botToken && tgCreds.chatId) {
+    const botToken = tgCreds.botToken;
+    const chatId = tgCreds.chatId;
     const uploadBuf = await ensureTelegramDownloadableSize(jpgBuffer);
 
     let effectiveThumb: Buffer | null =
@@ -227,7 +270,7 @@ function pruneDiskCache(): void {
 }
 
 export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
-  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const { botToken } = getTelegramCredentials();
   if (!botToken) {
     throw new Error('TELEGRAM_BOT_TOKEN belum dikonfigurasi pada server.');
   }
@@ -300,10 +343,11 @@ export async function getTelegramBotStatus(): Promise<{
   botUsername: string | null;
   error: string | null;
 }> {
-  if (!isTelegramConfigured()) {
-    return { configured: false, botUsername: null, error: null };
+  const creds = getTelegramCredentials();
+  if (creds.missingReason) {
+    return { configured: false, botUsername: null, error: creds.missingReason };
   }
-  const botToken = process.env.TELEGRAM_BOT_TOKEN!.trim();
+  const botToken = creds.botToken;
   try {
     const resp = await fetch(`https://api.telegram.org/bot${botToken}/getMe`, {
       signal: AbortSignal.timeout(8000),

@@ -297,15 +297,34 @@ export default function App() {
   // Load backend runtime & Telegram availability
   useEffect(() => {
     fetch('/api/auth/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: AuthStatus | null) => {
+      .then(async (r) => {
+        const contentType = r.headers.get('content-type') || '';
+        if (!r.ok || !contentType.includes('application/json')) {
+          throw new Error(
+            !r.ok
+              ? `Endpoint /api/auth/status gagal (HTTP ${r.status}).`
+              : 'Endpoint /api/auth/status tidak mengembalikan JSON (periksa routing API).'
+          );
+        }
+        return (await r.json()) as AuthStatus;
+      })
+      .then((data) => {
         if (data?.runtime) {
           setServerRuntime(data.runtime);
           setDetectedServerRuntime(data.runtime);
         }
         if (data?.telegram) setTelegramStatus(data.telegram);
       })
-      .catch(() => {});
+      .catch((err) => {
+        setTelegramStatus({
+          configured: false,
+          botUsername: null,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menghubungi endpoint /api/auth/status.',
+        });
+      });
   }, []);
 
   const recordCloudActivity = useCallback(

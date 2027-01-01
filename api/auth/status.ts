@@ -1,4 +1,4 @@
-import { handleServerlessApiRequest } from '../../server/serverlessApi';
+import { handleServerlessApiRequest } from '../../server/serverlessApi.js';
 
 export const maxDuration = 15;
 
