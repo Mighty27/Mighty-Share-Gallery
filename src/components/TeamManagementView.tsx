@@ -40,6 +40,8 @@ interface TeamManagementViewProps {
   userEmail?: string;
   userRole?: WorkspaceRole;
   workspace?: WorkspaceRecord | null;
+  initialJoinCode?: string | null;
+  onConsumeInitialJoinCode?: () => void;
   onWorkspaceLeft?: () => Promise<void> | void;
   onWorkspaceJoined?: (result: {
     status: WorkspaceMemberStatus;
@@ -80,13 +82,22 @@ function getRoleLabel(role: WorkspaceRole): string {
 }
 
 function formatTeamError(err: unknown, fallback: string): string {
-  const msg = err instanceof Error ? err.message : '';
-  if (!msg) return fallback;
+  const raw = err instanceof Error ? err.message : '';
+  if (!raw) return fallback;
+  let msg = raw;
+  if (raw.startsWith('{') && raw.includes('"operationType"')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      // keep raw
+    }
+  }
   if (
     msg.toLowerCase().includes('missing or insufficient permissions') ||
     msg.toLowerCase().includes('permission-denied')
   ) {
-    return 'Izin akses Firestore ditolak untuk operasi tim ini. Pastikan Anda masuk sebagai Ketua Tim yang sah lalu coba lagi.';
+    return 'Izin akses Firestore ditolak untuk operasi tim ini. Pastikan kode tim valid/aktif dan Anda memiliki hak akses yang sesuai.';
   }
   return msg;
 }
@@ -97,12 +108,14 @@ export function TeamManagementView({
   userEmail,
   userRole = 'owner',
   workspace,
+  initialJoinCode,
+  onConsumeInitialJoinCode,
   onWorkspaceLeft,
   onWorkspaceJoined,
   onFoldersSynced,
   onNotify,
 }: TeamManagementViewProps) {
-  const isOwner = userRole === 'owner';
+  const isOwner = Boolean(userId && workspace?.ownerId === userId && userRole === 'owner');
 
   const [teamLoading, setTeamLoading] = useState(false);
   const [teamError, setTeamError] = useState<string | null>(null);
@@ -115,10 +128,21 @@ export function TeamManagementView({
   const [memberBusyUid, setMemberBusyUid] = useState<string | null>(null);
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
-  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeInput, setJoinCodeInput] = useState(() =>
+    (initialJoinCode || '').trim().toUpperCase()
+  );
   const [joiningTeam, setJoiningTeam] = useState(false);
   const [joinTeamError, setJoinTeamError] = useState<string | null>(null);
   const [syncingFolders, setSyncingFolders] = useState(false);
+
+  useEffect(() => {
+    const clean = (initialJoinCode || '').trim().toUpperCase();
+    if (clean) {
+      setJoinCodeInput(clean);
+      setJoinTeamError(null);
+      onConsumeInitialJoinCode?.();
+    }
+  }, [initialJoinCode, onConsumeInitialJoinCode]);
 
   const loadTeamState = useCallback(async () => {
     if (!workspace?.id) return;

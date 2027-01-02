@@ -284,9 +284,25 @@ export function OnboardingView({
       await joinTeamByInviteCodeClient({ user, rawCode: cleaned });
       await onCompletedWorkspace();
     } catch (err) {
-      setJoinError(
-        err instanceof Error ? err.message : 'Gagal bergabung ke tim dengan kode tersebut.'
-      );
+      let raw = err instanceof Error ? err.message : '';
+      if (raw.startsWith('{') && raw.includes('"operationType"')) {
+        try {
+          const parsed = JSON.parse(raw) as { error?: string };
+          if (parsed.error) raw = parsed.error;
+        } catch {
+          // keep raw
+        }
+      }
+      if (
+        raw.toLowerCase().includes('missing or insufficient permissions') ||
+        raw.toLowerCase().includes('permission-denied')
+      ) {
+        setJoinError(
+          'Gagal bergabung ke tim karena izin akses ditolak Firestore. Pastikan kode undangan masih aktif, belum kedaluwarsa, dan akun Anda sudah masuk dengan benar.'
+        );
+      } else {
+        setJoinError(raw || 'Gagal bergabung ke tim dengan kode tersebut.');
+      }
     } finally {
       setJoiningTeam(false);
     }

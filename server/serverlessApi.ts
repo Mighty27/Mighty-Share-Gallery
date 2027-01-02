@@ -352,7 +352,7 @@ export async function handleOnboardingTeamAndManagedBotRoutes(
     }
     const inviteCode = generateTeamInviteCode();
     const codeHash = hashTeamInviteCode(inviteCode);
-    return jsonResponse({ inviteCode, codeHash, workspaceId });
+    return jsonResponse({ inviteCode, codeHash, workspaceId, serverNowMs: Date.now() });
   }
 
   // 3. Team join code format validation & hashing

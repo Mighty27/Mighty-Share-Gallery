@@ -309,6 +309,8 @@ export default function App() {
   const loadedUidRef = useRef<string | null>(null);
   const inFlightUidRef = useRef<string | null>(null);
   const pendingWelcomeNameRef = useRef<string | null>(null);
+  const pendingJoinCodeRef = useRef<string | null>(pendingJoinCode);
+  pendingJoinCodeRef.current = pendingJoinCode;
   const idleLogoutInProgressRef = useRef(false);
   const routeKindRef = useRef<AppRouteState['kind']>(route.kind);
   routeKindRef.current = route.kind;
@@ -719,6 +721,16 @@ export default function App() {
             setWorkspaceLoadingStage(null);
             return;
           }
+          const activeJoinCode = pendingJoinCodeRef.current;
+          if (activeJoinCode) {
+            setOpenedFolderId(null);
+            setRoute({ kind: 'workspace', module: 'team' });
+            syncUrlPath('/team', true);
+            scheduleReadyToDashboard(0, () => {
+              showToast(`Kode undangan ${activeJoinCode} siap digabungkan di Manajemen Tim.`);
+            });
+            return;
+          }
           clearPendingJoinStorage();
           setPendingJoinCode(null);
           if (
@@ -968,8 +980,9 @@ export default function App() {
 
       if (route.kind === 'landing' || route.kind === 'login' || route.kind === 'onboarding') {
         setOpenedFolderId(null);
-        setRoute({ kind: 'workspace', module: 'dashboard' });
-        syncUrlPath('/dashboard', true);
+        const nextModule: DashboardModule = pendingJoinCodeRef.current ? 'team' : 'dashboard';
+        setRoute({ kind: 'workspace', module: nextModule });
+        syncUrlPath(nextModule === 'team' ? '/team' : '/dashboard', true);
         return;
       }
     }
@@ -1633,7 +1646,9 @@ export default function App() {
     setFbUploadOpen(true);
   };
 
-  const effectiveWorkspaceRole: WorkspaceRole = workspaceMember?.role || 'owner';
+  const effectiveWorkspaceRole: WorkspaceRole =
+    workspaceMember?.role ??
+    (workspaceRecord && session?.user?.id === workspaceRecord.ownerId ? 'owner' : 'viewer');
   const canEditMedia = effectiveWorkspaceRole !== 'viewer';
   const effectiveTelegramStatus: AuthStatus['telegram'] = botRuntime.configured
     ? {
@@ -2029,6 +2044,11 @@ export default function App() {
                   userEmail={session.user.email}
                   userRole={effectiveWorkspaceRole}
                   workspace={workspaceRecord}
+                  initialJoinCode={pendingJoinCode}
+                  onConsumeInitialJoinCode={() => {
+                    clearPendingJoinStorage();
+                    setPendingJoinCode(null);
+                  }}
                   onFoldersSynced={async () => {
                     await loadFirebaseWorkspace(session.user!.id);
                   }}

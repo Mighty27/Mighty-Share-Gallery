@@ -15,7 +15,14 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import { auth, db, getUserProfile, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  ensureUserProfileReady,
+  getUserProfile,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import type {
   ActivityLog,
   AnalyticsEventRecord,
@@ -1462,20 +1469,12 @@ export async function createPersonalWorkspaceClient(params: {
       .trim()
       .slice(0, 160) || 'mightyshare.id';
 
-  // Ensure /users/{uid} exists before we updateDoc on it
-  const existingProfile = await getUserProfile(params.user.uid);
-  if (!existingProfile) {
-    await setDoc(doc(db, 'users', params.user.uid), {
-      uid: params.user.uid,
-      displayName: cleanOwnerName,
-      email: cleanEmail || `${params.user.uid}@mightyshare.local`,
-      workspaceId: null,
-      role: null,
-      onboardingCompleted: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
+  // Ensure /users/{uid} exists cleanly via serialized profile queue before batch.update
+  await ensureUserProfileReady({
+    uid: params.user.uid,
+    name: cleanOwnerName,
+    email: cleanEmail || `${params.user.uid}@mightyshare.local`,
+  });
 
   // Step 1: Create root workspace doc first so security rules `isWorkspaceOwner` can read it
   await setDoc(doc(db, 'workspaces', params.workspaceId), {
@@ -1671,31 +1670,59 @@ export async function joinTeamByInviteCodeClient(params: {
     throw new Error('Format kode tim tidak valid. Gunakan format contoh: MSG-XXXX-XXXX.');
   }
 
+  await auth.authStateReady().catch(() => {});
+  if (!auth.currentUser || auth.currentUser.uid !== params.user.uid) {
+    throw new Error('Sesi masuk Anda belum siap. Silakan muat ulang atau masuk kembali.');
+  }
+
   let codeHash = await hashTeamInviteCodeClient(trimmed);
-  const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+  let idToken = await auth.currentUser.getIdToken().catch(() => '');
   if (idToken) {
-    const resp = await fetch('/api/teams/join', {
+    let resp = await fetch('/api/teams/join', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({ inviteCode: trimmed }),
-    });
-    const payload = (await resp.json().catch(() => ({}))) as {
-      codeHash?: string;
-      error?: string;
-    };
-    if (!resp.ok) {
-      throw new Error(payload.error || 'Gagal memvalidasi kode tim di server.');
+    }).catch(() => null);
+
+    if (resp && resp.status === 401) {
+      idToken = await auth.currentUser.getIdToken(true).catch(() => '');
+      if (idToken) {
+        resp = await fetch('/api/teams/join', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ inviteCode: trimmed }),
+        }).catch(() => null);
+      }
     }
-    if (payload.codeHash) {
-      codeHash = payload.codeHash;
+
+    if (resp) {
+      const payload = (await resp.json().catch(() => ({}))) as {
+        codeHash?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(payload.error || 'Gagal memvalidasi kode tim di server.');
+      }
+      if (payload.codeHash) {
+        codeHash = payload.codeHash;
+      }
     }
   }
 
+  const invitePath = `workspaceInvites/${codeHash}`;
   const inviteRef = doc(db, 'workspaceInvites', codeHash);
-  const inviteSnap = await getDoc(inviteRef);
+  let inviteSnap;
+  try {
+    inviteSnap = await getDoc(inviteRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, invitePath);
+  }
   if (!inviteSnap.exists()) {
     throw new Error('Kode tim tidak ditemukan. Periksa kembali kode undangan Anda.');
   }
@@ -1723,43 +1750,57 @@ export async function joinTeamByInviteCodeClient(params: {
   const cleanName = params.user.name.trim().slice(0, 80) || 'Anggota Tim';
   const cleanEmail =
     params.user.email.trim().toLowerCase().slice(0, 160) || `${params.user.uid}@mightyshare.local`;
-  const existingProfile = await getUserProfile(params.user.uid);
-  if (!existingProfile) {
-    await setDoc(doc(db, 'users', params.user.uid), {
-      uid: params.user.uid,
-      displayName: cleanName,
-      email: cleanEmail,
-      workspaceId: null,
-      role: null,
-      onboardingCompleted: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  const readyProfile = await ensureUserProfileReady({
+    uid: params.user.uid,
+    name: cleanName,
+    email: cleanEmail,
+  });
+  const previousWorkspaceId = readyProfile?.workspaceId?.trim() || null;
+
+  const memberPath = `workspaces/${inv.workspaceId}/members/${params.user.uid}`;
+  const memberRef = doc(db, 'workspaces', inv.workspaceId, 'members', params.user.uid);
+  let existingMember;
+  try {
+    existingMember = await getDoc(memberRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, memberPath);
   }
 
-  const memberRef = doc(db, 'workspaces', inv.workspaceId, 'members', params.user.uid);
-  const existingMember = await getDoc(memberRef).catch(() => null);
-  if (existingMember && existingMember.exists()) {
+  if (existingMember.exists()) {
     const mData = existingMember.data() as { status?: WorkspaceMemberStatus; role?: WorkspaceRole };
     const st: WorkspaceMemberStatus = mData.status === 'pending' ? 'pending' : 'active';
     const rl: WorkspaceRole =
       mData.role === 'owner' || mData.role === 'viewer' ? mData.role : 'editor';
-    await updateDoc(doc(db, 'users', params.user.uid), {
-      workspaceId: inv.workspaceId,
-      role: rl,
-      onboardingCompleted: st === 'active',
-      updatedAt: serverTimestamp(),
-    });
-    const movedFolderCount =
-      st === 'active'
-        ? await migrateOwnedFoldersToWorkspace(params.user.uid, inv.workspaceId).catch(() => 0)
-        : 0;
-    return {
-      status: st,
-      workspaceId: inv.workspaceId,
-      workspaceName: inv.workspaceName,
-      movedFolderCount,
-    };
+
+    // If user was pending under manual approval and invite code is now auto-join, reset pending row so they join cleanly as active
+    if (st === 'pending' && rl !== 'owner' && inv.approvalMode === 'auto') {
+      try {
+        await deleteDoc(memberRef);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, memberPath);
+      }
+    } else {
+      try {
+        await updateDoc(doc(db, 'users', params.user.uid), {
+          workspaceId: inv.workspaceId,
+          role: rl,
+          onboardingCompleted: st === 'active',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${params.user.uid}`);
+      }
+      const movedFolderCount =
+        st === 'active'
+          ? await migrateOwnedFoldersToWorkspace(params.user.uid, inv.workspaceId).catch(() => 0)
+          : 0;
+      return {
+        status: st,
+        workspaceId: inv.workspaceId,
+        workspaceName: inv.workspaceName,
+        movedFolderCount,
+      };
+    }
   }
 
   const joinStatus: WorkspaceMemberStatus = inv.approvalMode === 'auto' ? 'active' : 'pending';
@@ -1785,7 +1826,36 @@ export async function joinTeamByInviteCodeClient(params: {
     onboardingCompleted: joinStatus === 'active',
     updatedAt: serverTimestamp(),
   });
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    console.error(
+      'Join team batch commit failed:',
+      JSON.stringify({
+        error: err instanceof Error ? err.message : String(err),
+        uid: params.user.uid,
+        workspaceId: inv.workspaceId,
+        codeHash,
+        approvalMode: inv.approvalMode,
+      })
+    );
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (
+      rawMsg.toLowerCase().includes('missing or insufficient permissions') ||
+      rawMsg.toLowerCase().includes('permission-denied')
+    ) {
+      throw new Error(
+        'Gagal bergabung ke tim karena izin atau validasi kode ditolak Firestore. Pastikan kode tim masih aktif, belum kedaluwarsa, dan belum melebihi batas anggota.'
+      );
+    }
+    throw err;
+  }
+
+  if (previousWorkspaceId && previousWorkspaceId !== inv.workspaceId) {
+    void deleteDoc(doc(db, 'workspaces', previousWorkspaceId, 'members', params.user.uid)).catch(
+      () => {}
+    );
+  }
 
   const movedFolderCount =
     joinStatus === 'active'
@@ -1860,6 +1930,7 @@ export async function saveOwnerInviteConfig(params: {
 }): Promise<WorkspaceInviteConfig> {
   let activeCode = params.existing?.activeCode || '';
   let activeCodeHash = params.existing?.activeCodeHash || '';
+  let referenceNowMs = Date.now();
 
   if (params.regenerateCode || !activeCode || !activeCodeHash) {
     const idToken = await auth.currentUser?.getIdToken().catch(() => '');
@@ -1875,6 +1946,7 @@ export async function saveOwnerInviteConfig(params: {
       const data = (await resp.json().catch(() => ({}))) as {
         inviteCode?: string;
         codeHash?: string;
+        serverNowMs?: number;
         error?: string;
       };
       if (!resp.ok || !data.inviteCode || !data.codeHash) {
@@ -1882,6 +1954,9 @@ export async function saveOwnerInviteConfig(params: {
       }
       activeCode = data.inviteCode;
       activeCodeHash = data.codeHash;
+      if (typeof data.serverNowMs === 'number' && Number.isFinite(data.serverNowMs)) {
+        referenceNowMs = Math.max(referenceNowMs, data.serverNowMs);
+      }
     } else {
       const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
       const pick = (len: number) => {
@@ -1898,7 +1973,7 @@ export async function saveOwnerInviteConfig(params: {
   const cleanWorkspaceName =
     trimmedWsName.length >= 2 ? trimmedWsName : 'Mighty Share Workspace';
 
-  const nowMs = Date.now();
+  const nowMs = referenceNowMs;
   const expiresAtMs =
     params.expiryPreset === '7d'
       ? Math.round(nowMs + 7 * 86400000)
@@ -1925,13 +2000,23 @@ export async function saveOwnerInviteConfig(params: {
     ? await getDoc(inviteDocRef).catch(() => null)
     : null;
 
-  if (existingInviteSnap && existingInviteSnap.exists()) {
-    const existingData = existingInviteSnap.data() as { currentMemberCount?: unknown };
+  const existingInviteData = existingInviteSnap?.exists()
+    ? (existingInviteSnap.data() as Record<string, unknown>)
+    : null;
+  const canUpdateExistingInvite = Boolean(
+    existingInviteData &&
+      existingInviteData.codeHash === activeCodeHash &&
+      existingInviteData.workspaceId === params.workspaceId &&
+      existingInviteData.ownerId === params.ownerId &&
+      existingInviteData.createdAt != null
+  );
+
+  if (canUpdateExistingInvite && existingInviteData) {
     if (
-      typeof existingData.currentMemberCount === 'number' &&
-      Number.isFinite(existingData.currentMemberCount)
+      typeof existingInviteData.currentMemberCount === 'number' &&
+      Number.isFinite(existingInviteData.currentMemberCount)
     ) {
-      preservedCount = Math.max(0, Math.min(1000, Math.round(existingData.currentMemberCount)));
+      preservedCount = Math.max(0, Math.min(1000, Math.round(existingInviteData.currentMemberCount)));
     }
     await updateDoc(inviteDocRef, {
       workspaceName: cleanWorkspaceName,
@@ -1944,6 +2029,9 @@ export async function saveOwnerInviteConfig(params: {
       updatedAt: serverTimestamp(),
     });
   } else {
+    if (existingInviteSnap?.exists()) {
+      await deleteDoc(inviteDocRef).catch(() => {});
+    }
     await setDoc(inviteDocRef, {
       codeHash: activeCodeHash,
       workspaceId: params.workspaceId,

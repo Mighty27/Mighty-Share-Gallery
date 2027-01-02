@@ -116,11 +116,13 @@ export async function getUserProfile(uid: string): Promise<RawUserProfileDoc | n
   if (!cleanUid || cleanUid.length > 128 || !UID_PATTERN.test(cleanUid)) {
     return null;
   }
-  if (!auth.currentUser) {
-    await auth.authStateReady().catch(() => {});
-  }
+  await auth.authStateReady().catch(() => {});
   if (!auth.currentUser || auth.currentUser.uid !== cleanUid) {
     return null;
+  }
+  const inFlight = profileSyncQueues.get(cleanUid);
+  if (inFlight) {
+    await inFlight.catch(() => {});
   }
   const path = `users/${cleanUid}`;
   try {
@@ -133,6 +135,110 @@ export async function getUserProfile(uid: string): Promise<RawUserProfileDoc | n
     }
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+async function performEnsureUserProfile(params: {
+  uid: string;
+  name?: string;
+  email?: string;
+}): Promise<RawUserProfileDoc | null> {
+  const cleanUid = params.uid.trim();
+  if (!cleanUid || cleanUid.length > 128 || !UID_PATTERN.test(cleanUid)) {
+    return null;
+  }
+  await auth.authStateReady().catch(() => {});
+  const fbUser = auth.currentUser;
+  if (!fbUser || fbUser.uid !== cleanUid) {
+    return null;
+  }
+
+  const rawEmail = (params.email || fbUser.email || '').trim().toLowerCase().slice(0, 160);
+  const safeEmail =
+    rawEmail.length >= 3 ? rawEmail : `${cleanUid}@mightyshare.local`.slice(0, 160);
+  const fallbackName = safeEmail.split('@')[0] || 'Pengguna';
+  const displayName = (
+    params.name?.trim() ||
+    fbUser.displayName?.trim() ||
+    fallbackName
+  ).slice(0, 80);
+
+  const path = `users/${cleanUid}`;
+  const userRef = doc(db, 'users', cleanUid);
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(userRef);
+  } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== cleanUid) {
+      return null;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!existingSnap.exists()) {
+    const newProfile = {
+      uid: cleanUid,
+      displayName,
+      email: safeEmail,
+      workspaceId: null,
+      role: null,
+      onboardingCompleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(userRef, newProfile);
+      const createdSnap = await getDoc(userRef).catch(() => null);
+      if (createdSnap && createdSnap.exists()) {
+        return createdSnap.data() as RawUserProfileDoc;
+      }
+      return {
+        uid: cleanUid,
+        displayName,
+        email: safeEmail,
+        workspaceId: null,
+        role: null,
+        onboardingCompleted: false,
+      };
+    } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== cleanUid) {
+        return null;
+      }
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const existing = existingSnap.data() as RawUserProfileDoc;
+  if (existing.displayName !== displayName || existing.email !== safeEmail) {
+    try {
+      await updateDoc(userRef, {
+        displayName,
+        email: safeEmail,
+        updatedAt: serverTimestamp(),
+      });
+      return { ...existing, displayName, email: safeEmail };
+    } catch {
+      return existing;
+    }
+  }
+  return existing;
+}
+
+export function ensureUserProfileReady(params: {
+  uid: string;
+  name?: string;
+  email?: string;
+}): Promise<RawUserProfileDoc | null> {
+  const cleanUid = params.uid.trim();
+  const prev = profileSyncQueues.get(cleanUid) ?? Promise.resolve();
+  let result: RawUserProfileDoc | null = null;
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      result = await performEnsureUserProfile(params);
+    });
+  profileSyncQueues.set(cleanUid, next);
+  return next.then(() => result);
 }
 
 async function performSyncUserProfile(

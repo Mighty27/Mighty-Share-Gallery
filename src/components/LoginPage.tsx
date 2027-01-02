@@ -125,7 +125,7 @@ export function LoginPage({
           trimmedPass
         );
         await updateProfile(cred.user, { displayName: cleanName });
-        void syncUserProfileToFirestore(cred.user, cleanName).catch(() => {});
+        await syncUserProfileToFirestore(cred.user, cleanName).catch(() => {});
         const token = await cred.user.getIdToken();
         touchSessionActivity();
         onFirebaseSuccess({
@@ -145,7 +145,7 @@ export function LoginPage({
           trimmedId.toLowerCase(),
           trimmedPass
         );
-        void syncUserProfileToFirestore(cred.user).catch(() => {});
+        await syncUserProfileToFirestore(cred.user).catch(() => {});
         const token = await cred.user.getIdToken();
         const resolvedEmail = (cred.user.email || trimmedId).toLowerCase();
         const resolvedName =
@@ -177,7 +177,7 @@ export function LoginPage({
     setGoogleLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      void syncUserProfileToFirestore(cred.user).catch(() => {});
+      await syncUserProfileToFirestore(cred.user).catch(() => {});
       const token = await cred.user.getIdToken();
       const resolvedEmail = (cred.user.email || '').toLowerCase();
       const resolvedName =
