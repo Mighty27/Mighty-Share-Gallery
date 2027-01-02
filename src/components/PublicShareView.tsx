@@ -41,11 +41,14 @@ import {
   getFolderBySlug,
   listFolderPhotos,
   loadCloudWorkspaceSettings,
+  loadWorkspaceReadSeal,
+  loadWorkspaceSettingsById,
   recordAnalyticsEvent,
   submitProofingSelection,
   verifyFolderPin,
 } from '../services/firestoreGallery';
 import {
+  buildTelegramFileUrl,
   isFolderExpired,
   mapFolderItemToPrdFolder,
   mapPhotoItemToMediaItem,
@@ -125,6 +128,7 @@ export function PublicShareView({
   const [loading, setLoading] = useState(true);
   const [folder, setFolder] = useState<Folder | null>(null);
   const [firestoreFolder, setFirestoreFolder] = useState<FolderItem | null>(null);
+  const [workspaceReadSeal, setWorkspaceReadSeal] = useState<string | null>(null);
   const [effectiveSettings, setEffectiveSettings] = useState<WorkspaceSettings>(settings);
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [unlocked, setUnlocked] = useState(false);
@@ -207,6 +211,7 @@ export function PublicShareView({
     setPinError(null);
     setUnlocked(false);
     setExpired(false);
+    setWorkspaceReadSeal(null);
     setMedia([]);
     setFavoriteIds(new Set());
     setShowFavoritesOnly(false);
@@ -221,8 +226,31 @@ export function PublicShareView({
           const mapped = mapFolderItemToPrdFolder(fbFolder);
           setFolder(mapped);
 
-          // Load owner's cloud settings best-effort (falls back gracefully if denied by rules)
-          if (fbFolder.ownerId) {
+          let resolvedSeal: string | null = null;
+          const sealWsId = fbFolder.sourceWorkspaceId || fbFolder.workspaceId || null;
+          if (sealWsId) {
+            resolvedSeal = await loadWorkspaceReadSeal(sealWsId).catch(() => null);
+            if (!active) return;
+            setWorkspaceReadSeal(resolvedSeal);
+          }
+          if (fbFolder.workspaceId) {
+
+            loadWorkspaceSettingsById(fbFolder.workspaceId)
+              .then((wsSettings) => {
+                if (active && wsSettings) {
+                  setEffectiveSettings((prev) => ({ ...prev, ...wsSettings }));
+                } else if (active && fbFolder.ownerId) {
+                  return loadCloudWorkspaceSettings(fbFolder.ownerId).then((cloudSettings) => {
+                    if (active && cloudSettings) {
+                      setEffectiveSettings((prev) => ({ ...prev, ...cloudSettings }));
+                    }
+                  });
+                }
+                return undefined;
+              })
+              .catch(() => {});
+          } else if (fbFolder.ownerId) {
+            // Load owner's cloud settings best-effort (falls back gracefully if denied by rules)
             loadCloudWorkspaceSettings(fbFolder.ownerId)
               .then((cloudSettings) => {
                 if (active && cloudSettings) {
@@ -244,7 +272,7 @@ export function PublicShareView({
             setMedia(
               photos
                 .filter((p) => !p.deletedAt)
-                .map((p) => mapPhotoItemToMediaItem(p))
+                .map((p) => mapPhotoItemToMediaItem(p, 0, null, resolvedSeal))
             );
             setUnlocked(true);
             recordVisitOnce(fbFolder.id, true);
@@ -312,7 +340,10 @@ export function PublicShareView({
     }
 
     const sourceUrl = lightboxItem.telegramFileId
-      ? `/api/telegram/file/${encodeURIComponent(lightboxItem.telegramFileId)}`
+      ? buildTelegramFileUrl(
+          lightboxItem.telegramFileId,
+          lightboxItem.readSeal ?? workspaceReadSeal
+        )
       : lightboxItem.url;
     if (!sourceUrl) {
       setInspectedExif(null);
@@ -372,11 +403,21 @@ export function PublicShareView({
         setPinError('Kata sandi salah. Silakan periksa kembali.');
         return;
       }
+      const fallbackSealWsId =
+        firestoreFolder.sourceWorkspaceId || firestoreFolder.workspaceId || null;
+      const seal =
+        workspaceReadSeal ||
+        (fallbackSealWsId
+          ? await loadWorkspaceReadSeal(fallbackSealWsId).catch(() => null)
+          : null);
+      if (seal && !workspaceReadSeal) {
+        setWorkspaceReadSeal(seal);
+      }
       const photos = await listFolderPhotos(firestoreFolder.id, key);
       setMedia(
         photos
           .filter((p) => !p.deletedAt)
-          .map((p) => mapPhotoItemToMediaItem(p))
+          .map((p) => mapPhotoItemToMediaItem(p, 0, null, seal))
       );
       setUnlocked(true);
       recordVisitOnce(firestoreFolder.id, true);
@@ -392,7 +433,11 @@ export function PublicShareView({
     const safeName = `${base.replace(/[^a-zA-Z0-9._-]/g, '_') || 'foto'}.jpg`;
     if (item.telegramFileId) {
       return {
-        url: `/api/telegram/file/${encodeURIComponent(item.telegramFileId)}?download=1&name=${encodeURIComponent(safeName)}`,
+        url: buildTelegramFileUrl(
+          item.telegramFileId,
+          item.readSeal ?? workspaceReadSeal,
+          { download: true, name: safeName }
+        ),
         fileName: safeName,
       };
     }
@@ -1010,6 +1055,7 @@ export function PublicShareView({
                             photoId={item.id}
                             telegramFileId={item.telegramFileId}
                             thumbTelegramFileId={item.thumbTelegramFileId}
+                            readSeal={item.readSeal ?? workspaceReadSeal}
                             assetUrl={
                               item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
                                 ? item.thumbnailUrl
@@ -1142,6 +1188,7 @@ export function PublicShareView({
                               photoId={item.id}
                               telegramFileId={item.telegramFileId}
                               thumbTelegramFileId={item.thumbTelegramFileId}
+                              readSeal={item.readSeal ?? workspaceReadSeal}
                               assetUrl={
                                 item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
                                   ? item.thumbnailUrl
@@ -1241,6 +1288,7 @@ export function PublicShareView({
                           photoId={item.id}
                           telegramFileId={item.telegramFileId}
                           thumbTelegramFileId={item.thumbTelegramFileId}
+                          readSeal={item.readSeal ?? workspaceReadSeal}
                           assetUrl={
                             item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
                               ? item.thumbnailUrl
@@ -1336,6 +1384,7 @@ export function PublicShareView({
                             photoId={item.id}
                             telegramFileId={item.telegramFileId}
                             thumbTelegramFileId={item.thumbTelegramFileId}
+                            readSeal={item.readSeal ?? workspaceReadSeal}
                             assetUrl={
                               item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
                                 ? item.thumbnailUrl
@@ -1471,6 +1520,7 @@ export function PublicShareView({
                             photoId={item.id}
                             telegramFileId={item.telegramFileId}
                             thumbTelegramFileId={item.thumbTelegramFileId}
+                            readSeal={item.readSeal ?? workspaceReadSeal}
                             assetUrl={
                               item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
                                 ? item.thumbnailUrl
@@ -1617,6 +1667,7 @@ export function PublicShareView({
                     photoId={lightboxItem.id}
                     telegramFileId={lightboxItem.telegramFileId}
                     thumbTelegramFileId={lightboxItem.thumbTelegramFileId}
+                    readSeal={lightboxItem.readSeal ?? workspaceReadSeal}
                     assetUrl={lightboxItem.url.startsWith('/api/') ? undefined : lightboxItem.url}
                     alt={lightboxItem.title}
                     className="max-w-full max-h-[66dvh] object-contain"

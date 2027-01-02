@@ -20,6 +20,71 @@ export interface UserAccount {
   name: string;
 }
 
+export type WorkspaceRole = 'owner' | 'editor' | 'viewer';
+export type WorkspaceMemberStatus = 'active' | 'pending';
+export type WorkspaceDestinationType = 'private_chat' | 'channel' | 'global_env';
+export type TeamApprovalMode = 'auto' | 'manual';
+export type InviteExpiryPreset = '7d' | '30d' | 'never';
+
+export interface UserProfileRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  workspaceId: string | null;
+  role: WorkspaceRole | null;
+  onboardingCompleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  ownerId: string;
+  ownerName: string;
+  botUsername: string | null;
+  botConfigured: boolean;
+  destinationType: WorkspaceDestinationType;
+  destinationLabel: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceMember {
+  uid: string;
+  workspaceId: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  status: WorkspaceMemberStatus;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceInviteConfig {
+  workspaceId: string;
+  activeCode: string;
+  activeCodeHash: string;
+  approvalMode: TeamApprovalMode;
+  expiryPreset: InviteExpiryPreset;
+  expiresAt: string | null;
+  expiresAtMs: number | null;
+  maxMembers: number;
+  active: boolean;
+  currentMemberCount: number;
+}
+
+export interface WorkspaceBotRuntime {
+  configured: boolean;
+  botUsername: string | null;
+  destinationType: WorkspaceDestinationType;
+  destinationLabel: string | null;
+  uploadSeal: string | null;
+  readSeal: string | null;
+  source: 'workspace' | 'global_env' | 'none';
+  error: string | null;
+}
+
 export interface PhotoItem {
   id: string;
   folderId: string;
@@ -35,6 +100,7 @@ export interface PhotoItem {
   telegramFileId?: string;
   thumbTelegramFileId?: string;
   assetUrl?: string;
+  readSeal?: string;
   metadataPreserved: boolean;
   exif: ExifSummary;
   tags?: string[];
@@ -53,6 +119,8 @@ export interface FolderItem {
   isOwner?: boolean;
   ownerId?: string;
   ownerName?: string | null;
+  workspaceId?: string | null;
+  sourceWorkspaceId?: string | null;
   photoCount: number;
   totalBytes?: number;
   rawCount?: number;
@@ -74,6 +142,10 @@ export interface AuthStatus {
     configured: boolean;
     botUsername: string | null;
     error: string | null;
+  };
+  managerBot?: {
+    configured: boolean;
+    username: string | null;
   };
 }
 
@@ -98,6 +170,7 @@ export type DashboardModule =
   | 'converter'
   | 'analytics'
   | 'trash'
+  | 'team'
   | 'settings';
 
 export type AnalyticsRange = '7d' | '30d' | '12m';
@@ -110,6 +183,8 @@ export interface AuthSession {
     name: string;
     email: string;
     role: 'admin' | 'creator';
+    workspaceRole?: WorkspaceRole;
+    workspaceId?: string | null;
   } | null;
   token?: string;
 }
@@ -130,6 +205,8 @@ export interface Folder {
   // Optional fields bridged from Firestore/Telegram records
   ownerId?: string;
   ownerName?: string | null;
+  workspaceId?: string | null;
+  sourceWorkspaceId?: string | null;
   coverTelegramFileId?: string;
   coverUrl?: string;
   firestorePhotoCount?: number;
@@ -154,6 +231,7 @@ export interface MediaItem {
   wasRaw?: boolean;
   telegramFileId?: string;
   thumbTelegramFileId?: string;
+  readSeal?: string;
   exif?: ExifSummary;
   tags?: string[];
   storageProvider?: string;
@@ -195,7 +273,8 @@ export interface ActivityLog {
     | 'trash_move'
     | 'trash_restore'
     | 'trash_purge'
-    | 'proofing';
+    | 'proofing'
+    | 'team';
   message: string;
   folderId?: string;
   createdAt: string;

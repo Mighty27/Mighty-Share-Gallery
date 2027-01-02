@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { buildTelegramFileUrl } from '../services/workspaceService';
 import { formatExifLine, type ExifSummary, type Folder, type MediaItem } from '../types';
 import {
   hasCameraExif,
@@ -25,6 +26,7 @@ interface MediaLightboxModalProps {
   media: MediaItem | null;
   mediaList: MediaItem[];
   activeFolders: Folder[];
+  readOnly?: boolean;
   onClose: () => void;
   onSelectMedia: (item: MediaItem) => void;
   onDownloadMedia: (item: MediaItem) => Promise<void> | void;
@@ -56,6 +58,7 @@ export function MediaLightboxModal({
   media,
   mediaList,
   activeFolders,
+  readOnly = false,
   onClose,
   onSelectMedia,
   onDownloadMedia,
@@ -109,7 +112,7 @@ export function MediaLightboxModal({
     }
 
     const sourceUrl = media.telegramFileId
-      ? `/api/telegram/file/${encodeURIComponent(media.telegramFileId)}`
+      ? buildTelegramFileUrl(media.telegramFileId, media.readSeal)
       : media.url;
     if (!sourceUrl) {
       setInspectedExif(null);
@@ -244,6 +247,7 @@ export function MediaLightboxModal({
               photoId={media.id}
               telegramFileId={media.telegramFileId}
               thumbTelegramFileId={media.thumbTelegramFileId}
+              readSeal={media.readSeal}
               assetUrl={media.url.startsWith('/api/') ? undefined : media.url}
               alt={media.title}
               className="max-w-full max-h-[75dvh] object-contain"
@@ -305,53 +309,66 @@ export function MediaLightboxModal({
               </button>
             </div>
 
-            {/* Editable Title & Tags */}
-            <div className="space-y-2.5">
-              <div>
-                <label
-                  htmlFor="lightbox-title"
-                  className="block text-[11px] font-medium text-[#6B7280] dark:text-[#71717A] mb-1"
-                >
-                  Judul Foto
-                </label>
-                <input
-                  id="lightbox-title"
-                  type="text"
-                  maxLength={160}
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs font-medium rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
-                />
+            {/* Title & Tags */}
+            {readOnly ? (
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-semibold text-[#111827] dark:text-[#F4F4F5] break-words">
+                  {media.title}
+                </h3>
+                {media.tags && media.tags.length > 0 && (
+                  <p className="text-[11px] font-mono text-[#6B7280] dark:text-[#71717A]">
+                    {media.tags.map((t) => `#${t}`).join(' ')}
+                  </p>
+                )}
               </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div>
+                  <label
+                    htmlFor="lightbox-title"
+                    className="block text-[11px] font-medium text-[#6B7280] dark:text-[#71717A] mb-1"
+                  >
+                    Judul Foto
+                  </label>
+                  <input
+                    id="lightbox-title"
+                    type="text"
+                    maxLength={160}
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    className="w-full px-3 py-1.5 text-xs font-medium rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="lightbox-tags"
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B7280] dark:text-[#71717A] mb-1"
+                <div>
+                  <label
+                    htmlFor="lightbox-tags"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B7280] dark:text-[#71717A] mb-1"
+                  >
+                    <Tag className="w-3 h-3" />
+                    <span>Tag (pisahkan koma)</span>
+                  </label>
+                  <input
+                    id="lightbox-tags"
+                    type="text"
+                    value={tagsDraft}
+                    onChange={(e) => setTagsDraft(e.target.value)}
+                    placeholder="mis. wedding, potret, favorit"
+                    className="w-full px-3 py-1.5 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={savingMeta || !titleDraft.trim()}
+                  onClick={handleSaveDetails}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
-                  <Tag className="w-3 h-3" />
-                  <span>Tag (pisahkan koma)</span>
-                </label>
-                <input
-                  id="lightbox-tags"
-                  type="text"
-                  value={tagsDraft}
-                  onChange={(e) => setTagsDraft(e.target.value)}
-                  placeholder="mis. wedding, potret, favorit"
-                  className="w-full px-3 py-1.5 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
-                />
+                  {savedMeta ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : null}
+                  <span>{savingMeta ? 'Menyimpan...' : savedMeta ? 'Tersimpan' : 'Simpan Judul & Tag'}</span>
+                </button>
               </div>
-
-              <button
-                type="button"
-                disabled={savingMeta || !titleDraft.trim()}
-                onClick={handleSaveDetails}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                {savedMeta ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : null}
-                <span>{savingMeta ? 'Menyimpan...' : savedMeta ? 'Tersimpan' : 'Simpan Judul & Tag'}</span>
-              </button>
-            </div>
+            )}
 
             {/* File Metadata Card */}
             <div className="p-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] space-y-2 text-xs">
@@ -433,7 +450,7 @@ export function MediaLightboxModal({
               )}
             </div>
 
-            {activeFolders.length > 0 && (
+            {!readOnly && activeFolders.length > 0 && (
               <div className="space-y-1.5">
                 <label
                   htmlFor="lightbox-move-folder"
@@ -460,15 +477,17 @@ export function MediaLightboxModal({
           </div>
 
           <div className="space-y-2 pt-3 border-t border-[#E6E8EC] dark:border-[#232329]">
-            <button
-              type="button"
-              disabled={settingCover}
-              onClick={handleSetCover}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              <ImagePlus className="w-3.5 h-3.5" />
-              <span>{settingCover ? 'Mengatur Sampul...' : 'Jadikan Sampul Folder'}</span>
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={settingCover}
+                onClick={handleSetCover}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] text-[#111827] dark:text-[#F4F4F5] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>{settingCover ? 'Mengatur Sampul...' : 'Jadikan Sampul Folder'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -480,33 +499,34 @@ export function MediaLightboxModal({
               <span>{downloading ? 'Mengunduh...' : 'Unduh Resolusi Asli (+ EXIF)'}</span>
             </button>
 
-            {confirmTrash ? (
-              <div className="flex items-center gap-2">
+            {!readOnly &&
+              (confirmTrash ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onMoveMediaToTrash(media)}
+                    className="flex-1 px-3 py-2 text-xs font-medium rounded-lg bg-[#BE123C] text-white hover:opacity-90 cursor-pointer"
+                  >
+                    Ya, Ke Sampah
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmTrash(false)}
+                    className="px-3 py-2 text-xs font-medium rounded-lg bg-[#F3F4F6] dark:bg-[#232329] text-[#111827] dark:text-[#F4F4F5] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => onMoveMediaToTrash(media)}
-                  className="flex-1 px-3 py-2 text-xs font-medium rounded-lg bg-[#BE123C] text-white hover:opacity-90 cursor-pointer"
+                  onClick={() => setConfirmTrash(true)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] text-[#BE123C] dark:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
                 >
-                  Ya, Ke Sampah
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Pindahkan ke Sampah</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmTrash(false)}
-                  className="px-3 py-2 text-xs font-medium rounded-lg bg-[#F3F4F6] dark:bg-[#232329] text-[#111827] dark:text-[#F4F4F5] cursor-pointer"
-                >
-                  Batal
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmTrash(true)}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] text-[#BE123C] dark:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Pindahkan ke Sampah</span>
-              </button>
-            )}
+              ))}
           </div>
         </div>
       </div>

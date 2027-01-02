@@ -27,8 +27,11 @@ import {
   resizeToThumbnailBuffer,
   resolveSafeStoragePath,
   storeConvertedPhoto,
+  type TelegramCredentialsOverride,
 } from './server/telegram.ts';
 import { completeProgressJob, emitProgress, subscribeProgress } from './server/progress.ts';
+import { handleOnboardingTeamAndManagedBotRoutes } from './server/serverlessApi.ts';
+import { getManagerBotConfig, unsealPayload, type SealedPayload } from './server/workspaceBotService.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -121,6 +124,7 @@ app.get('/api/auth/status', async (req, res) => {
   const authUser = await getAuthenticatedUser(req);
   const folderPayload = !authUser ? verifyFolderToken(extractBearerToken(req)) : null;
   const telegram = await getTelegramBotStatus();
+  const manager = getManagerBotConfig();
 
   res.json({
     role: authUser ? 'user' : folderPayload ? 'folder' : null,
@@ -130,7 +134,71 @@ app.get('/api/auth/status', async (req, res) => {
     unlockedFolderId: folderPayload ? folderPayload.folderId : null,
     runtime: 'node',
     telegram,
+    managerBot: {
+      configured: manager.configured,
+      username: manager.username || null,
+    },
   });
+});
+
+// Bridge onboarding, team invite/join, and Telegram Managed Bots routes to shared serverless handler
+app.use(async (req, res, next) => {
+  if (!req.path.startsWith('/api/')) {
+    next();
+    return;
+  }
+  const routePath = req.path.replace(/^\/api/, '') || '/';
+  const handledPaths = [
+    '/onboarding/create-workspace',
+    '/teams/invite',
+    '/teams/join',
+    '/teams/members',
+    '/telegram/pair-init',
+    '/telegram/manager-webhook',
+    '/telegram/pair-status',
+    '/telegram/manual-connect',
+    '/telegram/detect-chat',
+    '/telegram/verify',
+  ];
+  const matches = handledPaths.some((p) => routePath === p || routePath.startsWith(`${p}/`));
+  if (!matches) {
+    next();
+    return;
+  }
+
+  try {
+    const fullUrl = `${req.protocol}://${req.get('host') || 'localhost'}${req.originalUrl}`;
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (typeof v === 'string') headers.set(k, v);
+      else if (Array.isArray(v) && v.length > 0) headers.set(k, v.join(', '));
+    }
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+    const bodyText = hasBody && req.body && Object.keys(req.body).length > 0
+      ? JSON.stringify(req.body)
+      : undefined;
+
+    const webReq = new Request(fullUrl, {
+      method: req.method,
+      headers,
+      body: bodyText,
+    });
+    const webRes = await handleOnboardingTeamAndManagedBotRoutes(webReq, routePath, 'node');
+    if (!webRes) {
+      next();
+      return;
+    }
+    res.status(webRes.status);
+    webRes.headers.forEach((value, key) => {
+      res.setHeader(key, value);
+    });
+    const buf = Buffer.from(await webRes.arrayBuffer());
+    res.send(buf);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Gagal memproses permintaan API.',
+    });
+  }
 });
 
 // List all discoverable folders (never exposes PIN hashes or private photo IDs)
@@ -909,13 +977,30 @@ app.post(
     const caption =
       typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 1000) : outName;
 
+    let credsOverride: TelegramCredentialsOverride | undefined;
+    const uploadSealRaw = typeof req.body?.uploadSeal === 'string' ? req.body.uploadSeal.trim() : '';
+    const requestedWs = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId.trim() : '';
+    if (uploadSealRaw) {
+      const unsealed = unsealPayload<Extract<SealedPayload, { scope: 'upload' }>>(
+        uploadSealRaw,
+        'upload',
+        'node'
+      );
+      if (!unsealed || (requestedWs && unsealed.workspaceId !== requestedWs)) {
+        res.status(403).json({ error: 'Kredensial Bot Telegram workspace tidak valid atau kedaluwarsa.' });
+        return;
+      }
+      credsOverride = { botToken: unsealed.botToken, chatId: unsealed.chatId };
+    }
+
     try {
       const stored = await storeConvertedPhoto(
         file.buffer,
         file.buffer,
         outName,
         caption,
-        thumbFile?.buffer
+        thumbFile?.buffer,
+        credsOverride
       );
       const localTokenId =
         stored.localPath ? `local_${path.basename(stored.localPath, '.jpg')}` : null;
@@ -1002,11 +1087,26 @@ app.get('/api/telegram/file/:fileId', async (req, res) => {
     }
   }
 
+  const sealParam = typeof req.query.seal === 'string' ? req.query.seal.trim() : '';
+  let credsOverride: TelegramCredentialsOverride | undefined;
+  if (sealParam) {
+    const unsealed = unsealPayload<Extract<SealedPayload, { scope: 'read' | 'upload' }>>(
+      sealParam,
+      ['read', 'upload'],
+      'node'
+    );
+    if (!unsealed) {
+      res.status(403).json({ error: 'Token akses media workspace tidak valid.' });
+      return;
+    }
+    credsOverride = { botToken: unsealed.botToken };
+  }
+
   try {
     const buf =
       isThumb && !download
-        ? await fetchTelegramThumbnail(fileId)
-        : await fetchFromTelegram(fileId);
+        ? await fetchTelegramThumbnail(fileId, credsOverride)
+        : await fetchFromTelegram(fileId, credsOverride);
     res.setHeader('Content-Type', 'image/jpeg');
     res.setHeader(
       'Cache-Control',

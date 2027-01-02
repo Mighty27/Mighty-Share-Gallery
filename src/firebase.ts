@@ -100,12 +100,50 @@ export async function checkFirestoreHealth(): Promise<{ ok: boolean; latencyMs: 
 const UID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const profileSyncQueues = new Map<string, Promise<void>>();
 
+export interface RawUserProfileDoc {
+  uid: string;
+  displayName: string;
+  email: string;
+  workspaceId?: string | null;
+  role?: 'owner' | 'editor' | 'viewer' | null;
+  onboardingCompleted?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export async function getUserProfile(uid: string): Promise<RawUserProfileDoc | null> {
+  const cleanUid = uid.trim();
+  if (!cleanUid || cleanUid.length > 128 || !UID_PATTERN.test(cleanUid)) {
+    return null;
+  }
+  if (!auth.currentUser) {
+    await auth.authStateReady().catch(() => {});
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== cleanUid) {
+    return null;
+  }
+  const path = `users/${cleanUid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', cleanUid));
+    if (!snap.exists()) return null;
+    return snap.data() as RawUserProfileDoc;
+  } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== cleanUid) {
+      return null;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 async function performSyncUserProfile(
   firebaseUser: User,
   explicitDisplayName?: string
 ): Promise<void> {
   const uid = firebaseUser.uid.trim();
   if (!uid || uid.length > 128 || !UID_PATTERN.test(uid)) {
+    return;
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
     return;
   }
 
@@ -128,7 +166,14 @@ async function performSyncUserProfile(
   try {
     existingSnap = await getDoc(userRef);
   } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      return;
+    }
     handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    return;
   }
 
   if (!existingSnap.exists()) {
@@ -137,19 +182,22 @@ async function performSyncUserProfile(
         uid,
         displayName,
         email: rawEmail,
+        workspaceId: null,
+        role: null,
+        onboardingCompleted: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        return;
+      }
       handleFirestoreError(error, OperationType.CREATE, path);
     }
     return;
   }
 
-  const existing = existingSnap.data() as {
-    displayName?: string;
-    email?: string;
-  };
+  const existing = existingSnap.data() as RawUserProfileDoc;
   if (existing.displayName !== displayName || existing.email !== rawEmail) {
     try {
       await updateDoc(userRef, {
@@ -158,6 +206,9 @@ async function performSyncUserProfile(
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        return;
+      }
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   }

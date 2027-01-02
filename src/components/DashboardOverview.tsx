@@ -44,6 +44,9 @@ interface DashboardOverviewProps {
   activeMedia: MediaItem[];
   activities: ActivityLog[];
   analyticsEvents: AnalyticsEventRecord[];
+  workspaceReadSeal?: string | null;
+  sourceReadSeals?: Record<string, string | null>;
+  readOnly?: boolean;
   copiedFolderId?: string | null;
   onCopyShareLink?: (folder: Folder) => void;
   onOpenFolderInMedia: (folderId: string) => void;
@@ -67,6 +70,9 @@ export function DashboardOverview({
   activeMedia,
   activities,
   analyticsEvents,
+  workspaceReadSeal,
+  sourceReadSeals,
+  readOnly = false,
   onOpenFolderInMedia,
   onCreateFolder,
 }: DashboardOverviewProps) {
@@ -341,29 +347,35 @@ export function DashboardOverview({
               Ketuk folder untuk langsung membuka isi fotonya
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onCreateFolder}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:bg-zinc-100 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>Folder Baru</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={onCreateFolder}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-[#F8F9FA] dark:bg-[#0A0A0B] hover:bg-zinc-100 dark:hover:bg-white/5 text-[#111827] dark:text-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>Folder Baru</span>
+            </button>
+          )}
         </div>
 
         {activeFolders.length === 0 ? (
           <div className="p-10 text-center space-y-3">
             <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-              Belum ada folder aktif. Buat folder pertama untuk mulai membagikan galeri media.
+              {readOnly
+                ? 'Belum ada folder aktif di workspace ini.'
+                : 'Belum ada folder aktif. Buat folder pertama untuk mulai membagikan galeri media.'}
             </p>
-            <button
-              type="button"
-              onClick={onCreateFolder}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-              <span>Folder Baru</span>
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={onCreateFolder}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Folder Baru</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-[#E6E8EC] dark:divide-[#232329]">
@@ -419,6 +431,18 @@ export function DashboardOverview({
                         }
                         thumbTelegramFileId={
                           coverItem?.thumbTelegramFileId || folder.coverTelegramFileId
+                        }
+                        readSeal={
+                          coverItem
+                            ? coverItem.readSeal ?? null
+                            : folder.sourceWorkspaceId &&
+                              sourceReadSeals &&
+                              Object.prototype.hasOwnProperty.call(
+                                sourceReadSeals,
+                                folder.sourceWorkspaceId
+                              )
+                            ? sourceReadSeals[folder.sourceWorkspaceId]
+                            : workspaceReadSeal
                         }
                         thumbMode
                         alt={folder.name}

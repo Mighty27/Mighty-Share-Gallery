@@ -1,5 +1,5 @@
 {
   "name": "Mighty Share Workspace — Galeri Foto & Tautan Klien",
-  "description": "Ruang kerja fotografi modern dengan manajemen folder klien, tautan berbagi berproteksi kata sandi, konverter RAW ke JPG kualitas penuh dengan pelestarian metadata EXIF, analitik real-time, client proofing, dan penyimpanan Bot Telegram.",
+  "description": "Ruang kerja fotografi dengan wizard Bot Telegram pribadi, manajemen tim kolaborator, manajemen folder & tautan berproteksi PIN, konverter RAW ke JPG 100% dengan EXIF utuh, client proofing, analitik real-time, dan kontrol pengaturan terpusat.",
   "requestFramePermissions": []
 }

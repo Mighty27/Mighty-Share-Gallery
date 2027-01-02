@@ -1,8 +1,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  callTelegramApi,
+  cleanEnvValue,
+  consumeOrReadManagedPairing,
+  generateTeamInviteCode,
+  getManagerBotConfig,
+  hashTeamInviteCode,
+  normalizeTeamInviteCode,
+  processManagedBotUpdate,
+  sanitizeBotUsernameSuggestion,
+  sealPayload,
+  unsealPayload,
+  type TelegramUpdateLite,
+} from './workspaceBotService.js';
 
-export type ServerlessRuntime = 'vercel' | 'netlify';
+export type ServerlessRuntime = 'node' | 'vercel' | 'netlify';
 
 export interface ServerlessApiOptions {
   firebaseProjectId?: string;
@@ -14,7 +28,7 @@ const GOOGLE_CERTS_URL =
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
 
-// Basic per-instance sliding-window rate limiter for proxy endpoints
+// Basic per-instance sliding-window rate limiter for proxy & API endpoints
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
@@ -49,11 +63,6 @@ function getClientIp(req: Request): string {
   );
 }
 
-function cleanEnvValue(raw: string | undefined): string {
-  if (!raw) return '';
-  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-}
-
 function resolveFirebaseProjectId(overrideId?: string): string {
   const envCandidates = [
     overrideId,
@@ -68,6 +77,7 @@ function resolveFirebaseProjectId(overrideId?: string): string {
   const fileCandidates: Array<string | URL> = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
     new URL('../firebase-applet-config.json', import.meta.url),
+    new URL('./firebase-applet-config.json', import.meta.url),
   ];
   for (const target of fileCandidates) {
     try {
@@ -125,7 +135,10 @@ function decodeBase64UrlBytes(segment: string): Buffer | null {
   }
 }
 
-async function verifyCallerUid(req: Request, overrideProjectId?: string): Promise<string | null> {
+export async function verifyCallerUid(
+  req: Request,
+  overrideProjectId?: string
+): Promise<string | null> {
   const authHeader = req.headers.get('authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
@@ -163,7 +176,6 @@ async function verifyCallerUid(req: Request, overrideProjectId?: string): Promis
   try {
     let certs = await getGooglePublicCerts(false);
     let certPem = certs[header.kid];
-    // Handle Google key rotation by force-refreshing once when kid is missing
     if (!certPem) {
       certs = await getGooglePublicCerts(true);
       certPem = certs[header.kid];
@@ -188,6 +200,16 @@ function jsonResponse(body: unknown, status = 200): Response {
       'X-Content-Type-Options': 'nosniff',
     },
   });
+}
+
+async function parseJsonBody<T>(req: Request): Promise<T | null> {
+  try {
+    const raw = await req.text();
+    if (!raw || raw.length > 256 * 1024) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
 }
 
 function readTelegramCredentials(): {
@@ -288,6 +310,586 @@ function cleanFilename(name: string | null): string {
   return base;
 }
 
+export async function handleOnboardingTeamAndManagedBotRoutes(
+  req: Request,
+  routePath: string,
+  runtime: ServerlessRuntime,
+  options?: ServerlessApiOptions
+): Promise<Response | null> {
+  // 1. Onboarding workspace metadata preparation
+  if (req.method === 'POST' && routePath === '/onboarding/create-workspace') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid atau kedaluwarsa.' }, 401);
+    }
+    const body = await parseJsonBody<{ workspaceName?: string; botDisplayName?: string }>(req);
+    const workspaceName = (body?.workspaceName || '').trim().slice(0, 100);
+    if (workspaceName.length < 2) {
+      return jsonResponse({ error: 'Nama workspace minimal 2 karakter.' }, 400);
+    }
+    const workspaceId = `ws_${crypto.randomBytes(8).toString('hex')}`;
+    const botDisplayName = (body?.botDisplayName || workspaceName).trim().slice(0, 64);
+    const suggestedBotUsername = sanitizeBotUsernameSuggestion(workspaceName, uid);
+
+    return jsonResponse({
+      workspaceId,
+      workspaceName,
+      botDisplayName,
+      suggestedBotUsername,
+    });
+  }
+
+  // 2. Team invite code generation / normalization
+  if (req.method === 'POST' && routePath === '/teams/invite') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid atau kedaluwarsa.' }, 401);
+    }
+    const body = await parseJsonBody<{ workspaceId?: string }>(req);
+    const workspaceId = (body?.workspaceId || '').trim();
+    if (!workspaceId || !/^[a-zA-Z0-9_-]{4,128}$/.test(workspaceId)) {
+      return jsonResponse({ error: 'ID workspace tidak valid.' }, 400);
+    }
+    const inviteCode = generateTeamInviteCode();
+    const codeHash = hashTeamInviteCode(inviteCode);
+    return jsonResponse({ inviteCode, codeHash, workspaceId });
+  }
+
+  // 3. Team join code format validation & hashing
+  if (req.method === 'POST' && routePath === '/teams/join') {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`team-join:${ip}`, 30, 60_000)) {
+      return jsonResponse({ error: 'Terlalu banyak percobaan kode tim. Coba lagi sebentar.' }, 429);
+    }
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Silakan masuk terlebih dahulu sebelum bergabung ke tim.' }, 401);
+    }
+    const body = await parseJsonBody<{ inviteCode?: string }>(req);
+    const normalizedCode = normalizeTeamInviteCode(body?.inviteCode || '');
+    if (!/^MSG-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normalizedCode)) {
+      return jsonResponse(
+        { error: 'Format kode tim tidak valid. Gunakan format seperti MSG-XXXX-XXXX.' },
+        400
+      );
+    }
+    const codeHash = hashTeamInviteCode(normalizedCode);
+    return jsonResponse({ normalizedCode, codeHash });
+  }
+
+  // Team REST endpoint stubs (Starter Tier executes authorized Firestore operations via client SDK + firestore.rules)
+  if (
+    routePath === '/teams/members' ||
+    routePath.startsWith('/teams/members/')
+  ) {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid.' }, 401);
+    }
+    return jsonResponse({
+      mode: 'client-firestore',
+      uid,
+      message: 'Operasi anggota tim dijalankan langsung melalui Firestore Security Rules.',
+    });
+  }
+
+  // 4. Managed Bot pair-init
+  if (req.method === 'POST' && routePath === '/telegram/pair-init') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid atau kedaluwarsa.' }, 401);
+    }
+    const body = await parseJsonBody<{
+      workspaceId?: string;
+      workspaceName?: string;
+      botDisplayName?: string;
+      suggestedUsername?: string;
+    }>(req);
+
+    const workspaceId = (body?.workspaceId || '').trim();
+    const workspaceName = (body?.workspaceName || 'Mighty Share Studio').trim().slice(0, 100);
+    const botName = (body?.botDisplayName || workspaceName).trim().slice(0, 64);
+    if (!workspaceId || !/^[a-zA-Z0-9_-]{4,128}$/.test(workspaceId)) {
+      return jsonResponse({ error: 'Workspace ID tidak valid.' }, 400);
+    }
+
+    const rawUsername = (body?.suggestedUsername || '')
+      .trim()
+      .replace(/^@+/, '')
+      .replace(/[^a-zA-Z0-9_]/g, '_');
+    const suggestedUsername =
+      rawUsername.length >= 5 && rawUsername.toLowerCase().endsWith('_bot')
+        ? rawUsername.slice(0, 32)
+        : sanitizeBotUsernameSuggestion(workspaceName, uid);
+
+    const manager = getManagerBotConfig();
+    const nonce = crypto.randomBytes(12).toString('hex');
+
+    try {
+      const pairingTicket = sealPayload(
+        {
+          scope: 'pairing-ticket',
+          uid,
+          workspaceId,
+          nonce,
+          suggestedUsername,
+          botName,
+          exp: Date.now() + 20 * 60 * 1000,
+        },
+        runtime
+      );
+
+      if (!manager.configured) {
+        return jsonResponse({
+          managerConfigured: false,
+          managerUsername: null,
+          nonce,
+          pairingTicket,
+          suggestedUsername,
+          botName,
+          deepLink: null,
+          message:
+            'TELEGRAM_MANAGER_BOT_TOKEN dan TELEGRAM_MANAGER_BOT_USERNAME belum diset di server. Gunakan opsi "Input Token Manual" di bawah.',
+        });
+      }
+
+      const deepLink = `https://t.me/newbot/${encodeURIComponent(
+        manager.username
+      )}/${encodeURIComponent(suggestedUsername)}?name=${encodeURIComponent(botName)}`;
+
+      return jsonResponse({
+        managerConfigured: true,
+        managerUsername: manager.username,
+        nonce,
+        pairingTicket,
+        suggestedUsername,
+        botName,
+        deepLink,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyiapkan tiket pembuatan bot.',
+        },
+        500
+      );
+    }
+  }
+
+  // 5. Telegram Managed Bot Webhook (X-Telegram-Bot-Api-Secret-Token verified)
+  if (req.method === 'POST' && routePath === '/telegram/manager-webhook') {
+    const manager = getManagerBotConfig();
+    if (!manager.configured) {
+      return jsonResponse({ error: 'Manager bot belum dikonfigurasi.' }, 503);
+    }
+
+    if (manager.webhookSecret) {
+      const incomingSecret = req.headers.get('x-telegram-bot-api-secret-token') || '';
+      const a = Buffer.from(incomingSecret);
+      const b = Buffer.from(manager.webhookSecret);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return jsonResponse({ error: 'Secret token webhook Telegram tidak valid.' }, 403);
+      }
+    }
+
+    const update = await parseJsonBody<TelegramUpdateLite>(req);
+    if (!update) {
+      return jsonResponse({ ok: false }, 400);
+    }
+
+    await processManagedBotUpdate(update, manager.token);
+    return jsonResponse({ ok: true });
+  }
+
+  // 6. Managed Bot pair-status polling
+  if (req.method === 'GET' && routePath === '/telegram/pair-status') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid.' }, 401);
+    }
+    const url = new URL(req.url, 'https://localhost');
+    const ticketRaw = url.searchParams.get('ticket') || '';
+    const ticket = unsealPayload<Extract<import('./workspaceBotService.js').SealedPayload, { scope: 'pairing-ticket' }>>(
+      ticketRaw,
+      'pairing-ticket',
+      runtime
+    );
+    if (!ticket || ticket.uid !== uid) {
+      return jsonResponse({ error: 'Tiket pairing tidak valid atau sudah kedaluwarsa.' }, 400);
+    }
+
+    let matched = consumeOrReadManagedPairing(ticket.suggestedUsername);
+    const manager = getManagerBotConfig();
+
+    // If webhook memory store does not have it yet, check getUpdates as a serverless-friendly fallback
+    if (!matched && manager.configured) {
+      const updResp = await callTelegramApi<TelegramUpdateLite[]>(
+        manager.token,
+        'getUpdates',
+        { limit: 25, allowed_updates: ['managed_bot', 'message'] }
+      );
+      if (updResp.ok && Array.isArray(updResp.result)) {
+        for (const upd of updResp.result) {
+          const processed = await processManagedBotUpdate(upd, manager.token);
+          if (
+            processed &&
+            processed.botUsername.toLowerCase() === ticket.suggestedUsername.toLowerCase()
+          ) {
+            matched = processed;
+          }
+        }
+      }
+    }
+
+    if (!matched) {
+      return jsonResponse({ paired: false });
+    }
+
+    const botSeal = sealPayload(
+      {
+        scope: 'bot-draft',
+        uid,
+        workspaceId: ticket.workspaceId,
+        botToken: matched.botToken,
+        botUsername: matched.botUsername,
+        botId: matched.botId,
+        ownerTelegramUserId: matched.ownerTelegramUserId,
+        exp: Date.now() + 60 * 60 * 1000,
+      },
+      runtime
+    );
+
+    return jsonResponse({
+      paired: true,
+      botUsername: matched.botUsername,
+      botId: matched.botId,
+      telegramUserId: matched.ownerTelegramUserId ?? null,
+      botSeal,
+    });
+  }
+
+  // 7. Manual bot token connect (token is immediately verified & sealed server-side, never returned)
+  if (req.method === 'POST' && routePath === '/telegram/manual-connect') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid atau kedaluwarsa.' }, 401);
+    }
+    const body = await parseJsonBody<{ workspaceId?: string; botToken?: string }>(req);
+    const workspaceId = (body?.workspaceId || '').trim();
+    const botToken = (body?.botToken || '').trim();
+
+    if (!workspaceId || !/^[a-zA-Z0-9_-]{4,128}$/.test(workspaceId)) {
+      return jsonResponse({ error: 'ID workspace tidak valid.' }, 400);
+    }
+    if (!/^\d{6,14}:[A-Za-z0-9_-]{20,80}$/.test(botToken)) {
+      return jsonResponse(
+        { error: 'Format token Bot Telegram tidak valid. Pastikan token dari @BotFather benar.' },
+        400
+      );
+    }
+
+    const me = await callTelegramApi<{ id?: number; username?: string; first_name?: string }>(
+      botToken,
+      'getMe'
+    );
+    if (!me.ok || !me.result?.id || !me.result?.username) {
+      return jsonResponse(
+        { error: me.description || 'Token Bot Telegram ditolak oleh server Telegram.' },
+        400
+      );
+    }
+
+    try {
+      const botSeal = sealPayload(
+        {
+          scope: 'bot-draft',
+          uid,
+          workspaceId,
+          botToken,
+          botUsername: me.result.username,
+          botId: me.result.id,
+          exp: Date.now() + 60 * 60 * 1000,
+        },
+        runtime
+      );
+      return jsonResponse({
+        ok: true,
+        botUsername: me.result.username,
+        botId: me.result.id,
+        botSeal,
+      });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : 'Gagal mengenkripsi kredensial bot.' },
+        500
+      );
+    }
+  }
+
+  // 8. Archive Destination (`chat_id`) auto-detection & sealing
+  if (req.method === 'POST' && routePath === '/telegram/detect-chat') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid.' }, 401);
+    }
+    const body = await parseJsonBody<{
+      workspaceId?: string;
+      botSeal?: string;
+      mode?: 'private' | 'channel';
+      channelIdentifier?: string;
+    }>(req);
+
+    const workspaceId = (body?.workspaceId || '').trim();
+    const mode = body?.mode === 'channel' ? 'channel' : 'private';
+    const draft = unsealPayload<Extract<import('./workspaceBotService.js').SealedPayload, { scope: 'bot-draft' }>>(
+      body?.botSeal || '',
+      'bot-draft',
+      runtime
+    );
+    if (!draft || draft.uid !== uid || draft.workspaceId !== workspaceId) {
+      return jsonResponse(
+        { error: 'Sesi setup bot kedaluwarsa. Ulangi langkah verifikasi bot.' },
+        400
+      );
+    }
+
+    let resolvedChatId = '';
+    let resolvedLabel = '';
+
+    if (mode === 'private') {
+      const updates = await callTelegramApi<TelegramUpdateLite[]>(
+        draft.botToken,
+        'getUpdates',
+        { limit: 30, allowed_updates: ['message'] }
+      );
+      if (updates.ok && Array.isArray(updates.result)) {
+        const reversed = [...updates.result].reverse();
+        for (const u of reversed) {
+          if (u.message?.chat?.type === 'private' && u.message.chat.id) {
+            resolvedChatId = String(u.message.chat.id);
+            resolvedLabel = u.message.chat.username
+              ? `@${u.message.chat.username}`
+              : u.message.chat.first_name || `Chat ${resolvedChatId}`;
+            break;
+          }
+        }
+      }
+      if (!resolvedChatId && draft.ownerTelegramUserId) {
+        // Verify bot can actually reach ownerTelegramUserId (user must have tapped Start)
+        const probe = await callTelegramApi<boolean>(draft.botToken, 'sendChatAction', {
+          chat_id: draft.ownerTelegramUserId,
+          action: 'typing',
+        });
+        if (probe.ok) {
+          resolvedChatId = String(draft.ownerTelegramUserId);
+          resolvedLabel = `Chat Pribadi (${resolvedChatId})`;
+        }
+      }
+      if (!resolvedChatId) {
+        return jsonResponse({
+          found: false,
+          message:
+            'Belum terdeteksi pesan /start di bot baru Anda. Buka bot di Telegram, tekan Start, lalu klik periksa lagi.',
+        });
+      }
+    } else {
+      const rawIdentifier = (body?.channelIdentifier || '').trim();
+      if (rawIdentifier) {
+        const normalizedTarget =
+          rawIdentifier.startsWith('@') || /^-?\d+$/.test(rawIdentifier)
+            ? rawIdentifier
+            : `@${rawIdentifier}`;
+        const chatResp = await callTelegramApi<{
+          id?: number;
+          title?: string;
+          username?: string;
+          type?: string;
+        }>(draft.botToken, 'getChat', { chat_id: normalizedTarget });
+        if (!chatResp.ok || !chatResp.result?.id) {
+          return jsonResponse(
+            {
+              found: false,
+              message:
+                chatResp.description ||
+                'Channel tidak ditemukan. Pastikan bot sudah ditambahkan sebagai Admin Channel.',
+            },
+            400
+          );
+        }
+        const memberResp = await callTelegramApi<{ status?: string }>(
+          draft.botToken,
+          'getChatMember',
+          { chat_id: chatResp.result.id, user_id: draft.botId }
+        );
+        if (
+          !memberResp.ok ||
+          !['administrator', 'creator'].includes(memberResp.result?.status || '')
+        ) {
+          return jsonResponse(
+            {
+              found: false,
+              message: `Bot @${draft.botUsername} belum berstatus Administrator di channel "${
+                chatResp.result.title || normalizedTarget
+              }".`,
+            },
+            400
+          );
+        }
+        resolvedChatId = String(chatResp.result.id);
+        resolvedLabel =
+          chatResp.result.title ||
+          (chatResp.result.username ? `@${chatResp.result.username}` : resolvedChatId);
+      } else {
+        // Auto-detect channel from recent my_chat_member or channel_post updates
+        const updates = await callTelegramApi<TelegramUpdateLite[]>(
+          draft.botToken,
+          'getUpdates',
+          { limit: 30, allowed_updates: ['my_chat_member', 'channel_post'] }
+        );
+        if (updates.ok && Array.isArray(updates.result)) {
+          const reversed = [...updates.result].reverse();
+          for (const u of reversed) {
+            const chat = u.my_chat_member?.chat || u.channel_post?.chat;
+            const status = u.my_chat_member?.new_chat_member?.status;
+            if (
+              chat?.id &&
+              (chat.type === 'channel' || chat.type === 'supergroup') &&
+              (!status || status === 'administrator' || status === 'creator')
+            ) {
+              resolvedChatId = String(chat.id);
+              resolvedLabel =
+                chat.title || (chat.username ? `@${chat.username}` : `Channel ${resolvedChatId}`);
+              break;
+            }
+          }
+        }
+        if (!resolvedChatId) {
+          return jsonResponse({
+            found: false,
+            message:
+              'Channel belum terdeteksi otomatis. Tambahkan bot sebagai Admin di Private Channel lalu kirim 1 pesan uji di channel tersebut, atau masukkan ID Channel (-100...).',
+          });
+        }
+      }
+    }
+
+    const uploadSeal = sealPayload(
+      {
+        scope: 'upload',
+        workspaceId,
+        botToken: draft.botToken,
+        chatId: resolvedChatId,
+        botUsername: draft.botUsername,
+      },
+      runtime
+    );
+    const readSeal = sealPayload(
+      {
+        scope: 'read',
+        workspaceId,
+        botToken: draft.botToken,
+      },
+      runtime
+    );
+
+    return jsonResponse({
+      found: true,
+      chatId: resolvedChatId,
+      chatTitle: resolvedLabel,
+      destinationType: mode === 'channel' ? 'channel' : 'private_chat',
+      botUsername: draft.botUsername,
+      uploadSeal,
+      readSeal,
+    });
+  }
+
+  // 9. Verify bot + storageChatId live connection
+  if (req.method === 'POST' && routePath === '/telegram/verify') {
+    const uid = await verifyCallerUid(req, options?.firebaseProjectId);
+    if (!uid) {
+      return jsonResponse({ error: 'Sesi masuk tidak valid.' }, 401);
+    }
+    const body = await parseJsonBody<{
+      workspaceId?: string;
+      uploadSeal?: string;
+    }>(req);
+
+    const workspaceId = (body?.workspaceId || '').trim();
+    const sealed = unsealPayload<Extract<import('./workspaceBotService.js').SealedPayload, { scope: 'upload' }>>(
+      body?.uploadSeal || '',
+      'upload',
+      runtime
+    );
+    if (!sealed || sealed.workspaceId !== workspaceId) {
+      return jsonResponse({ error: 'Konfigurasi bot workspace tidak valid.' }, 400);
+    }
+
+    const me = await callTelegramApi<{ username?: string }>(sealed.botToken, 'getMe');
+    if (!me.ok) {
+      return jsonResponse(
+        { error: me.description || 'Bot Telegram tidak merespons getMe.' },
+        400
+      );
+    }
+
+    const chatCheck = await callTelegramApi<{ id?: number; title?: string; username?: string; first_name?: string }>(
+      sealed.botToken,
+      'getChat',
+      { chat_id: sealed.chatId }
+    );
+    if (!chatCheck.ok) {
+      return jsonResponse(
+        {
+          error:
+            chatCheck.description ||
+            'Bot tidak dapat mengakses chat/channel tujuan arsip. Pastikan bot sudah di-Start atau menjadi Admin channel.',
+        },
+        400
+      );
+    }
+
+    const actionCheck = await callTelegramApi<boolean>(sealed.botToken, 'sendChatAction', {
+      chat_id: sealed.chatId,
+      action: 'upload_photo',
+    });
+    if (!actionCheck.ok) {
+      return jsonResponse(
+        {
+          error:
+            actionCheck.description ||
+            'Bot tidak memiliki izin mengirim media ke tujuan arsip ini.',
+        },
+        400
+      );
+    }
+
+    const readSeal = sealPayload(
+      {
+        scope: 'read',
+        workspaceId,
+        botToken: sealed.botToken,
+      },
+      runtime
+    );
+
+    return jsonResponse({
+      ok: true,
+      botUsername: me.result?.username || sealed.botUsername,
+      chatTitle:
+        chatCheck.result?.title ||
+        (chatCheck.result?.username ? `@${chatCheck.result.username}` : chatCheck.result?.first_name) ||
+        sealed.chatId,
+      uploadSeal: body?.uploadSeal,
+      readSeal,
+    });
+  }
+
+  return null;
+}
+
 export async function handleServerlessApiRequest(
   req: Request,
   runtime: ServerlessRuntime,
@@ -298,7 +900,7 @@ export async function handleServerlessApiRequest(
     url.pathname
       .replace(/^\/\.netlify\/functions\/api/, '')
       .replace(/^\/api/, '') || '/';
-  const hostLabel = runtime === 'vercel' ? 'Vercel' : 'Netlify';
+  const hostLabel = runtime === 'vercel' ? 'Vercel' : runtime === 'netlify' ? 'Netlify' : 'Server';
 
   if (req.method === 'GET' && routePath === '/health') {
     return jsonResponse({ ok: true, runtime });
@@ -307,14 +909,27 @@ export async function handleServerlessApiRequest(
   if (req.method === 'GET' && routePath === '/auth/status') {
     const uid = await verifyCallerUid(req, options?.firebaseProjectId);
     const telegram = await getTelegramStatus(hostLabel);
+    const manager = getManagerBotConfig();
     return jsonResponse({
       role: uid ? 'user' : null,
       user: uid ? { id: uid, email: '', name: '' } : null,
       unlockedFolderId: null,
       runtime,
       telegram,
+      managerBot: {
+        configured: manager.configured,
+        username: manager.username || null,
+      },
     });
   }
+
+  const handledCustom = await handleOnboardingTeamAndManagedBotRoutes(
+    req,
+    routePath,
+    runtime,
+    options
+  );
+  if (handledCustom) return handledCustom;
 
   if (req.method === 'POST' && routePath === '/telegram/upload') {
     const ip = getClientIp(req);
@@ -330,18 +945,43 @@ export async function handleServerlessApiRequest(
       );
     }
 
-    const env = getTelegramEnv();
-    if (!env) {
-      return jsonResponse(
-        {
-          error: `TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID belum diatur di Environment Variables ${hostLabel}.`,
-        },
-        400
-      );
-    }
-
     try {
       const formData = await req.formData();
+      const uploadSealRaw = formData.get('uploadSeal');
+      const requestedWorkspaceId = formData.get('workspaceId');
+
+      let resolvedCreds: { botToken: string; chatId: string } | null = null;
+      if (typeof uploadSealRaw === 'string' && uploadSealRaw.trim()) {
+        const unsealed = unsealPayload<Extract<import('./workspaceBotService.js').SealedPayload, { scope: 'upload' }>>(
+          uploadSealRaw.trim(),
+          'upload',
+          runtime
+        );
+        if (
+          !unsealed ||
+          (typeof requestedWorkspaceId === 'string' &&
+            requestedWorkspaceId.trim() &&
+            unsealed.workspaceId !== requestedWorkspaceId.trim())
+        ) {
+          return jsonResponse(
+            { error: 'Kredensial Bot Telegram workspace tidak valid atau kedaluwarsa.' },
+            403
+          );
+        }
+        resolvedCreds = { botToken: unsealed.botToken, chatId: unsealed.chatId };
+      } else {
+        resolvedCreds = getTelegramEnv();
+      }
+
+      if (!resolvedCreds) {
+        return jsonResponse(
+          {
+            error: `Bot Telegram workspace belum diatur dan TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID belum diset di Environment Variables ${hostLabel}.`,
+          },
+          400
+        );
+      }
+
       const fileEntry = formData.get('photo');
       if (!(fileEntry instanceof Blob) || fileEntry.size <= 0) {
         return jsonResponse({ error: 'Berkas foto tidak ditemukan.' }, 400);
@@ -363,7 +1003,6 @@ export async function handleServerlessApiRequest(
       const captionRaw = formData.get('caption');
       const caption = typeof captionRaw === 'string' ? captionRaw.slice(0, 1000) : outputName;
 
-      // Materialize fresh Blob bytes so Node/Undici FormData never stalls on Request streams
       const photoBytes = new Uint8Array(await fileEntry.arrayBuffer());
       const freshBlob = new Blob([photoBytes], { type: 'image/jpeg' });
 
@@ -394,7 +1033,7 @@ export async function handleServerlessApiRequest(
         includeThumb: boolean
       ): Promise<{ resp: Response; json: TgSendDocJson }> => {
         const tgForm = new FormData();
-        tgForm.append('chat_id', env.chatId);
+        tgForm.append('chat_id', resolvedCreds.chatId);
         tgForm.append('caption', caption);
         tgForm.append('disable_notification', 'true');
         tgForm.append('document', freshBlob, outputName);
@@ -402,7 +1041,7 @@ export async function handleServerlessApiRequest(
           tgForm.append('thumbnail', freshThumbBlob, 'thumb.jpg');
         }
 
-        const resp = await fetch(`https://api.telegram.org/bot${env.botToken}/sendDocument`, {
+        const resp = await fetch(`https://api.telegram.org/bot${resolvedCreds.botToken}/sendDocument`, {
           method: 'POST',
           body: tgForm,
           signal: AbortSignal.timeout(25000),
@@ -488,12 +1127,25 @@ export async function handleServerlessApiRequest(
       return jsonResponse({ error: 'ID berkas Telegram tidak valid.' }, 400);
     }
 
-    const env = getTelegramEnv();
-    if (!env) {
-      return jsonResponse(
-        { error: `TELEGRAM_BOT_TOKEN belum dikonfigurasi pada server ${hostLabel}.` },
-        500
-      );
+    const sealParam = url.searchParams.get('seal') || '';
+    let botToken = '';
+    if (sealParam) {
+      const unsealed = unsealPayload<
+        Extract<import('./workspaceBotService.js').SealedPayload, { scope: 'read' | 'upload' }>
+      >(sealParam, ['read', 'upload'], runtime);
+      if (!unsealed) {
+        return jsonResponse({ error: 'Token akses media workspace tidak valid.' }, 403);
+      }
+      botToken = unsealed.botToken;
+    } else {
+      const env = getTelegramEnv();
+      if (!env) {
+        return jsonResponse(
+          { error: `TELEGRAM_BOT_TOKEN belum dikonfigurasi pada server ${hostLabel}.` },
+          500
+        );
+      }
+      botToken = env.botToken;
     }
 
     const signingSecret = cleanEnvValue(process.env.MEDIA_SIGNING_SECRET);
@@ -518,7 +1170,7 @@ export async function handleServerlessApiRequest(
 
     try {
       const metaResp = await fetch(
-        `https://api.telegram.org/bot${env.botToken}/getFile?file_id=${encodeURIComponent(fileId)}`,
+        `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`,
         { signal: AbortSignal.timeout(10000) }
       );
       const metaRaw = await metaResp.text();
@@ -552,7 +1204,7 @@ export async function handleServerlessApiRequest(
       }
 
       const binResp = await fetch(
-        `https://api.telegram.org/file/bot${env.botToken}/${filePath}`,
+        `https://api.telegram.org/file/bot${botToken}/${filePath}`,
         { signal: AbortSignal.timeout(25000) }
       );
       if (!binResp.ok || !binResp.body) {

@@ -152,6 +152,23 @@ export function saveWorkspaceSettings(userId: string, settings: WorkspaceSetting
   }
 }
 
+export function buildTelegramFileUrl(
+  fileId: string,
+  readSeal?: string | null,
+  options?: { thumb?: boolean; download?: boolean; name?: string }
+): string {
+  const base = `/api/telegram/file/${encodeURIComponent(fileId)}`;
+  const params = new URLSearchParams();
+  if (options?.thumb) params.set('thumb', '1');
+  if (options?.download) params.set('download', '1');
+  if (options?.name) params.set('name', options.name);
+  if (readSeal && readSeal.trim().length > 0) {
+    params.set('seal', readSeal.trim());
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
 export function mapFolderItemToPrdFolder(
   item: FolderItem,
   metrics?: { visits: number; downloads: number },
@@ -175,6 +192,8 @@ export function mapFolderItemToPrdFolder(
     deletedAt: resolvedDeletedAt,
     ownerId: item.ownerId,
     ownerName: item.ownerName,
+    workspaceId: item.workspaceId ?? null,
+    sourceWorkspaceId: item.sourceWorkspaceId ?? null,
     coverTelegramFileId: item.coverTelegramFileId || item.coverPhotoId || undefined,
     coverUrl: item.coverAssetUrl,
     firestorePhotoCount: item.photoCount,
@@ -185,20 +204,22 @@ export function mapFolderItemToPrdFolder(
 export function mapPhotoItemToMediaItem(
   photo: PhotoItem,
   downloadsCount = 0,
-  deletedAtOverride?: string | null
+  deletedAtOverride?: string | null,
+  workspaceReadSeal?: string | null
 ): MediaItem {
+  const effectiveSeal = photo.readSeal ?? workspaceReadSeal ?? null;
   const previewUrl = photo.assetUrl
     ? photo.assetUrl
     : photo.thumbTelegramFileId
-    ? `/api/telegram/file/${encodeURIComponent(photo.thumbTelegramFileId)}`
+    ? buildTelegramFileUrl(photo.thumbTelegramFileId, effectiveSeal)
     : photo.telegramFileId
-    ? `/api/telegram/file/${encodeURIComponent(photo.telegramFileId)}`
+    ? buildTelegramFileUrl(photo.telegramFileId, effectiveSeal)
     : `/api/photos/${encodeURIComponent(photo.id)}/view`;
 
   const fullUrl = photo.assetUrl
     ? photo.assetUrl
     : photo.telegramFileId
-    ? `/api/telegram/file/${encodeURIComponent(photo.telegramFileId)}`
+    ? buildTelegramFileUrl(photo.telegramFileId, effectiveSeal)
     : `/api/photos/${encodeURIComponent(photo.id)}/view`;
 
   return {
@@ -219,6 +240,7 @@ export function mapPhotoItemToMediaItem(
     wasRaw: photo.wasRaw,
     telegramFileId: photo.telegramFileId,
     thumbTelegramFileId: photo.thumbTelegramFileId,
+    readSeal: effectiveSeal || undefined,
     exif: photo.exif,
     tags: photo.tags,
     storageProvider: photo.storageProvider,

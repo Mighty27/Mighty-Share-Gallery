@@ -16,6 +16,7 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  Users,
 } from 'lucide-react';
 import { auth, googleProvider, syncUserProfileToFirestore } from '../firebase';
 import { touchSessionActivity, type ThemeMode } from '../services/workspaceService';
@@ -24,6 +25,7 @@ import type { AuthSession } from '../types';
 interface LoginPageProps {
   theme: ThemeMode;
   sessionNotice?: string | null;
+  inviteNotice?: string | null;
   onDismissNotice?: () => void;
   onBackToLanding?: () => void;
   onToggleTheme: () => void;
@@ -67,6 +69,7 @@ function mapFirebaseAuthError(err: unknown): string {
 export function LoginPage({
   theme,
   sessionNotice,
+  inviteNotice,
   onDismissNotice,
   onBackToLanding,
   onToggleTheme,
@@ -122,7 +125,7 @@ export function LoginPage({
           trimmedPass
         );
         await updateProfile(cred.user, { displayName: cleanName });
-        await syncUserProfileToFirestore(cred.user, cleanName);
+        void syncUserProfileToFirestore(cred.user, cleanName).catch(() => {});
         const token = await cred.user.getIdToken();
         touchSessionActivity();
         onFirebaseSuccess({
@@ -142,7 +145,7 @@ export function LoginPage({
           trimmedId.toLowerCase(),
           trimmedPass
         );
-        await syncUserProfileToFirestore(cred.user);
+        void syncUserProfileToFirestore(cred.user).catch(() => {});
         const token = await cred.user.getIdToken();
         const resolvedEmail = (cred.user.email || trimmedId).toLowerCase();
         const resolvedName =
@@ -174,7 +177,7 @@ export function LoginPage({
     setGoogleLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      await syncUserProfileToFirestore(cred.user);
+      void syncUserProfileToFirestore(cred.user).catch(() => {});
       const token = await cred.user.getIdToken();
       const resolvedEmail = (cred.user.email || '').toLowerCase();
       const resolvedName =
@@ -291,6 +294,16 @@ export function LoginPage({
             <h1 className="text-xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
               {authTab === 'login' ? 'Masuk ke Workspace' : 'Buat Akun Workspace'}
             </h1>
+
+            {inviteNotice && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 px-3.5 py-2.5 text-xs rounded-lg bg-[#EEF2FF] text-[#3730A3] dark:bg-indigo-950/60 dark:text-indigo-200 border border-[#C7D2FE] dark:border-indigo-800/60 leading-relaxed"
+              >
+                <Users className="w-4 h-4 shrink-0 mt-0.5 text-[#4F46E5] dark:text-[#818CF8]" />
+                <span>{inviteNotice}</span>
+              </div>
+            )}
 
             {sessionNotice && (
               <div

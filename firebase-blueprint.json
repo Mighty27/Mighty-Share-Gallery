@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated uploader account profile stored in Firestore.",
+      "description": "Authenticated user profile stored in Firestore including active workspace linkage and role.",
       "type": "object",
       "properties": {
         "uid": {
@@ -14,7 +14,7 @@
         },
         "displayName": {
           "type": "string",
-          "description": "Display name or studio name of the uploader.",
+          "description": "Display name or studio name of the user.",
           "minLength": 1,
           "maxLength": 80
         },
@@ -25,126 +25,145 @@
           "minLength": 3,
           "maxLength": 160
         },
+        "workspaceId": {
+          "type": ["string", "null"],
+          "description": "Active workspace ID joined or owned by the user."
+        },
+        "role": {
+          "type": ["string", "null"],
+          "enum": ["owner", "editor", "viewer", null]
+        },
+        "onboardingCompleted": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when profile was created."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when profile was last updated."
+          "format": "date-time"
         }
       },
       "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
     },
-    "Folder": {
-      "title": "Folder",
-      "description": "Publicly discoverable shared folder directory entry without PIN secrets or owner email PII.",
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Studio or personal workspace metadata and public bot connection summary.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "slug": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 100,
-          "pattern": "^[a-z0-9\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 80
-        },
-        "description": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 300
-        },
-        "isPublic": {
-          "type": "boolean"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "photoCount": {
-          "type": "integer"
-        },
-        "totalBytes": {
-          "type": "integer"
-        },
-        "rawCount": {
-          "type": "integer"
-        },
-        "coverTelegramFileId": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 300
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "botUsername": { "type": ["string", "null"], "maxLength": 80 },
+        "botConfigured": { "type": "boolean" },
+        "destinationType": { "type": "string", "enum": ["private_chat", "channel", "global_env"] },
+        "destinationLabel": { "type": ["string", "null"], "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerId", "ownerName", "botConfigured", "destinationType", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Team member record inside a workspace with role and approval status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["owner", "editor", "viewer"] },
+        "status": { "type": "string", "enum": ["active", "pending"] },
+        "inviteCodeHash": { "type": ["string", "null"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "name", "email", "role", "status", "joinedAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Hashed team invite capability lookup document enforcing expiry, approval mode, and member limits.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvalMode": { "type": "string", "enum": ["auto", "manual"] },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": ["string", "null"], "maxLength": 40 },
+        "expiresAtMs": { "type": ["integer", "null"] },
+        "maxMembers": { "type": "integer" },
+        "currentMemberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["codeHash", "workspaceId", "workspaceName", "ownerId", "approvalMode", "active", "maxMembers", "currentMemberCount", "createdAt", "updatedAt"]
+    },
+    "WorkspaceBotSecret": {
+      "title": "WorkspaceBotSecret",
+      "description": "AES-256-GCM server-sealed upload credentials readable only by active workspace members (never plaintext botToken).",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "uploadSeal": { "type": "string", "minLength": 16, "maxLength": 2000 },
+        "botUsername": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "destinationType": { "type": "string", "enum": ["private_chat", "channel", "global_env"] },
+        "destinationLabel": { "type": ["string", "null"], "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "uploadSeal", "botUsername", "destinationType", "updatedAt"]
+    },
+    "WorkspaceMediaSeal": {
+      "title": "WorkspaceMediaSeal",
+      "description": "AES-256-GCM server-sealed read-only media token allowing public/PIN share links to proxy photos without exposing botToken or chatId.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "readSeal": { "type": "string", "minLength": 16, "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "readSeal", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Shared folder directory entry scoped by ownerId and optional workspaceId without PIN secrets or owner email PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "isPublic": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workspaceId": { "type": ["string", "null"] },
+        "sourceWorkspaceId": { "type": ["string", "null"] },
+        "photoCount": { "type": "integer" },
+        "totalBytes": { "type": "integer" },
+        "rawCount": { "type": "integer" },
+        "coverTelegramFileId": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "id",
-        "slug",
-        "name",
-        "description",
-        "isPublic",
-        "ownerId",
-        "ownerName",
-        "photoCount",
-        "totalBytes",
-        "rawCount",
-        "coverTelegramFileId",
-        "createdAt",
-        "updatedAt"
+        "id", "slug", "name", "description", "isPublic", "ownerId", "ownerName",
+        "photoCount", "totalBytes", "rawCount", "coverTelegramFileId", "createdAt", "updatedAt"
       ]
     },
     "FolderOwnerMeta": {
       "title": "FolderOwnerMeta",
-      "description": "Private owner-only configuration storing the active gallery partition key for a folder.",
+      "description": "Private configuration storing activeGalleryKey for a folder.",
       "type": "object",
       "properties": {
-        "folderId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "activeGalleryKey": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeGalleryKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["folderId", "ownerId", "activeGalleryKey", "updatedAt"]
     },
@@ -153,22 +172,9 @@
       "description": "Hashed PIN capability document authorizing scoped access to a private folder gallery.",
       "type": "object",
       "properties": {
-        "folderId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["folderId", "ownerId", "createdAt"]
     },
@@ -177,92 +183,27 @@
       "description": "Photo metadata record inside a public or PIN-keyed folder gallery partition.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "folderId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
-        },
-        "originalFilename": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 220
-        },
-        "originalFormat": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 24
-        },
-        "wasRaw": {
-          "type": "boolean"
-        },
-        "fileSize": {
-          "type": "integer"
-        },
-        "width": {
-          "type": "integer"
-        },
-        "height": {
-          "type": "integer"
-        },
-        "storageProvider": {
-          "type": "string",
-          "enum": ["telegram", "showcase"]
-        },
-        "telegramFileId": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 300
-        },
-        "thumbTelegramFileId": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 300
-        },
-        "metadataPreserved": {
-          "type": "boolean"
-        },
-        "exif": {
-          "type": "object"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "originalFilename": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "originalFormat": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "wasRaw": { "type": "boolean" },
+        "fileSize": { "type": "integer" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "storageProvider": { "type": "string", "enum": ["telegram", "showcase"] },
+        "telegramFileId": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "thumbTelegramFileId": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "metadataPreserved": { "type": "boolean" },
+        "exif": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "id",
-        "folderId",
-        "ownerId",
-        "title",
-        "originalFilename",
-        "originalFormat",
-        "wasRaw",
-        "fileSize",
-        "width",
-        "height",
-        "storageProvider",
-        "telegramFileId",
-        "metadataPreserved",
-        "exif",
-        "createdAt"
+        "id", "folderId", "ownerId", "title", "originalFilename", "originalFormat",
+        "wasRaw", "fileSize", "width", "height", "storageProvider", "telegramFileId",
+        "metadataPreserved", "exif", "createdAt"
       ]
     }
   },
@@ -271,13 +212,33 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private owner-only user profile document keyed by Firebase Auth UID."
     },
+    "/workspaceInvites/{codeHash}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Hashed team invite lookup document (get-only, list disabled)."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace root document accessible only to owner and workspace members."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Team membership records enforcing roles and manual/auto join approval."
+    },
+    "/workspaces/{workspaceId}/botSecrets/upload": {
+      "schema": { "$ref": "#/entities/WorkspaceBotSecret" },
+      "description": "AES-256-GCM sealed upload bot credentials accessible only to active workspace members."
+    },
+    "/workspaces/{workspaceId}/mediaSeal/reader": {
+      "schema": { "$ref": "#/entities/WorkspaceMediaSeal" },
+      "description": "AES-256-GCM sealed read-only media token for Telegram file proxy."
+    },
     "/folders/{folderId}": {
       "schema": { "$ref": "#/entities/Folder" },
-      "description": "Discoverable shared folder directory entry without PIN hashes or owner PII."
+      "description": "Shared folder directory entry without PIN hashes or owner PII."
     },
     "/folders/{folderId}/ownerMeta/{docId}": {
       "schema": { "$ref": "#/entities/FolderOwnerMeta" },
-      "description": "Owner-only config document storing activeGalleryKey for a folder."
+      "description": "Config document storing activeGalleryKey for a folder."
     },
     "/folders/{folderId}/pins/{pinHash}": {
       "schema": { "$ref": "#/entities/FolderPin" },

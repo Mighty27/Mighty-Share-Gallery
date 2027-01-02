@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
+import { buildTelegramFileUrl } from '../services/workspaceService';
 
 const THUMB_CACHE_NAME = 'lensaarsip-thumbs-v1';
 
@@ -36,6 +37,7 @@ interface ProtectedImageProps {
   photoId: string;
   telegramFileId?: string | null;
   thumbTelegramFileId?: string | null;
+  readSeal?: string | null;
   assetUrl?: string | null;
   thumbMode?: boolean;
   alt: string;
@@ -48,6 +50,7 @@ export function ProtectedImage({
   photoId,
   telegramFileId,
   thumbTelegramFileId,
+  readSeal,
   assetUrl,
   thumbMode = false,
   alt,
@@ -67,7 +70,7 @@ export function ProtectedImage({
   const directUrl = assetUrl
     ? assetUrl
     : effectiveFileId
-    ? `/api/telegram/file/${encodeURIComponent(effectiveFileId)}`
+    ? buildTelegramFileUrl(effectiveFileId, readSeal)
     : null;
 
   const needsLegacyThumbCache =
@@ -87,7 +90,7 @@ export function ProtectedImage({
   useEffect(() => {
     setPreferFullFallback(false);
     setFailed(false);
-  }, [photoId, telegramFileId, thumbTelegramFileId, assetUrl]);
+  }, [photoId, telegramFileId, thumbTelegramFileId, readSeal, assetUrl]);
 
   useEffect(() => {
     if (!thumbMode) {
@@ -147,7 +150,7 @@ export function ProtectedImage({
           }
 
           const resp = await fetch(
-            `/api/telegram/file/${encodeURIComponent(telegramFileId)}?thumb=1`,
+            buildTelegramFileUrl(telegramFileId, readSeal, { thumb: true }),
             { signal: controller.signal }
           );
           if (!resp.ok) throw new Error('Gagal memuat thumbnail');

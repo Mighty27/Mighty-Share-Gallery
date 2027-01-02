@@ -36,6 +36,8 @@ interface UploadModalProps {
   adminToken: string;
   folders: FolderItem[];
   initialFolderId?: string;
+  workspaceId?: string | null;
+  botUploadSeal?: string | null;
   telegramStatus: AuthStatus['telegram'];
   onClose: () => void;
   onUploadComplete: (folderId: string) => void;
@@ -48,6 +50,8 @@ export function UploadModal({
   adminToken,
   folders,
   initialFolderId,
+  workspaceId,
+  botUploadSeal,
   telegramStatus,
   onClose,
   onUploadComplete,
@@ -200,6 +204,7 @@ export function UploadModal({
         pin: newFolderPublic ? '' : newFolderPin.trim(),
         ownerId: user.id,
         ownerName: user.name || user.email.split('@')[0] || 'Fotografer',
+        workspaceId: workspaceId || null,
       });
       onFolderCreated(created);
       setSelectedFolderId(created.id);
@@ -307,6 +312,12 @@ export function UploadModal({
         }
         fd.append('filename', cleanJpgName);
         fd.append('caption', caption);
+        if (workspaceId) {
+          fd.append('workspaceId', workspaceId);
+        }
+        if (botUploadSeal) {
+          fd.append('uploadSeal', botUploadSeal);
+        }
 
         let prevLoaded = 0;
         const xhr = new XMLHttpRequest();

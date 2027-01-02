@@ -7,6 +7,7 @@ import {
   LogOut,
   Settings,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import type { AuthSession, DashboardModule, WorkspaceSettings } from '../types';
@@ -66,6 +67,7 @@ export function Sidebar({
       badge: trashCount,
       badgeTone: trashCount > 0 ? 'rose' : undefined,
     },
+    { id: 'team', label: 'Manajemen Tim', icon: Users },
     { id: 'settings', label: 'Pengaturan', icon: Settings },
   ];
 

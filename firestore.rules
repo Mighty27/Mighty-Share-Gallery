@@ -33,17 +33,99 @@ service cloud.firestore {
 
     function isRecentServerTime(ts) {
       return ts is timestamp
-        && math.abs(ts.toMillis() - request.time.toMillis()) <= 10000;
+        && math.abs(ts.toMillis() - request.time.toMillis()) <= 15000;
+    }
+
+    function isNullableIsoString(val) {
+      return val == null || (val is string && val.size() <= 40);
+    }
+
+    function isNullableId(val) {
+      return val == null || isValidId(val);
+    }
+
+    function workspaceDoc(wsId) {
+      return get(/databases/$(database)/documents/workspaces/$(wsId)).data;
+    }
+
+    function isWorkspaceOwner(wsId) {
+      return isSignedIn()
+        && isValidId(wsId)
+        && exists(/databases/$(database)/documents/workspaces/$(wsId))
+        && workspaceDoc(wsId).ownerId == request.auth.uid;
+    }
+
+    function isWorkspaceMemberDocExists(wsId) {
+      return isSignedIn()
+        && isValidId(wsId)
+        && exists(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid));
+    }
+
+    function workspaceMemberDoc(wsId) {
+      return get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveWorkspaceMember(wsId) {
+      return isWorkspaceMemberDocExists(wsId)
+        && workspaceMemberDoc(wsId).status == 'active';
+    }
+
+    function workspaceMemberRole(wsId) {
+      return workspaceMemberDoc(wsId).role;
+    }
+
+    function inviteDoc(codeHash) {
+      return get(/databases/$(database)/documents/workspaceInvites/$(codeHash)).data;
+    }
+
+    function isValidInviteForWorkspace(codeHash, wsId) {
+      return isValidId(codeHash)
+        && exists(/databases/$(database)/documents/workspaceInvites/$(codeHash))
+        && inviteDoc(codeHash).workspaceId == wsId
+        && inviteDoc(codeHash).active == true
+        && (inviteDoc(codeHash).expiresAtMs == null || inviteDoc(codeHash).expiresAtMs > request.time.toMillis())
+        && (inviteDoc(codeHash).maxMembers == 0 || inviteDoc(codeHash).currentMemberCount < inviteDoc(codeHash).maxMembers);
     }
 
     function parentFolder(folderId) {
       return get(/databases/$(database)/documents/folders/$(folderId)).data;
     }
 
-    function isOwnerOfParentFolder(folderId) {
+    function canReadFolderData(folderData) {
+      return isSignedIn() && (
+        folderData.ownerId == request.auth.uid
+        || (
+          'workspaceId' in folderData
+          && folderData.workspaceId is string
+          && isValidId(folderData.workspaceId)
+          && isActiveWorkspaceMember(folderData.workspaceId)
+        )
+      );
+    }
+
+    function canWriteFolderData(folderData) {
+      return isSignedIn() && (
+        folderData.ownerId == request.auth.uid
+        || (
+          'workspaceId' in folderData
+          && folderData.workspaceId is string
+          && isValidId(folderData.workspaceId)
+          && isActiveWorkspaceMember(folderData.workspaceId)
+          && workspaceMemberRole(folderData.workspaceId) in ['owner', 'editor']
+        )
+      );
+    }
+
+    function canReadParentFolder(folderId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/folders/$(folderId))
-        && parentFolder(folderId).ownerId == request.auth.uid;
+        && canReadFolderData(parentFolder(folderId));
+    }
+
+    function canWriteParentFolder(folderId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/folders/$(folderId))
+        && canWriteFolderData(parentFolder(folderId));
     }
 
     function isFolderPublicParent(folderId) {
@@ -52,13 +134,12 @@ service cloud.firestore {
         && (!('deletedAt' in parentFolder(folderId)) || parentFolder(folderId).deletedAt == null);
     }
 
-    function isNullableIsoString(val) {
-      return val == null || (val is string && val.size() <= 40);
-    }
-
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'workspaceId', 'role',
+          'onboardingCompleted', 'createdAt', 'updatedAt'
+        ])
         && data.uid is string
         && data.uid == userId
         && isValidId(data.uid)
@@ -68,7 +149,120 @@ service cloud.firestore {
         && data.email is string
         && data.email.size() >= 3
         && data.email.size() <= 160
+        && (!('workspaceId' in data) || isNullableId(data.workspaceId))
+        && (!('role' in data) || data.role == null || data.role in ['owner', 'editor', 'viewer'])
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data, wsId) {
+      return data.keys().hasAll([
+          'id', 'name', 'ownerId', 'ownerName', 'botConfigured',
+          'destinationType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'ownerId', 'ownerName', 'botUsername',
+          'botConfigured', 'destinationType', 'destinationLabel',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == wsId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && (!('botUsername' in data) || data.botUsername == null || (data.botUsername is string && data.botUsername.size() <= 80))
+        && data.botConfigured is bool
+        && data.destinationType in ['private_chat', 'channel', 'global_env']
+        && (!('destinationLabel' in data) || data.destinationLabel == null || (data.destinationLabel is string && data.destinationLabel.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, wsId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'workspaceId', 'name', 'email', 'role', 'status', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'workspaceId', 'name', 'email', 'role', 'status',
+          'inviteCodeHash', 'joinedAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == memberUid && isValidId(data.uid)
+        && data.workspaceId is string && data.workspaceId == wsId && isValidId(data.workspaceId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['owner', 'editor', 'viewer']
+        && data.status in ['active', 'pending']
+        && (!('inviteCodeHash' in data) || data.inviteCodeHash == null || isValidId(data.inviteCodeHash))
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerInviteConfig(data, wsId) {
+      return data.keys().hasAll([
+          'workspaceId', 'ownerId', 'activeCode', 'activeCodeHash',
+          'approvalMode', 'expiryPreset', 'maxMembers', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'ownerId', 'activeCode', 'activeCodeHash',
+          'approvalMode', 'expiryPreset', 'expiresAt', 'expiresAtMs',
+          'maxMembers', 'active', 'updatedAt'
+        ])
+        && data.workspaceId is string && data.workspaceId == wsId && isValidId(data.workspaceId)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.activeCode is string && data.activeCode.size() >= 4 && data.activeCode.size() <= 32
+        && data.activeCodeHash is string && isValidId(data.activeCodeHash)
+        && data.approvalMode in ['auto', 'manual']
+        && data.expiryPreset in ['7d', '30d', 'never']
+        && (!('expiresAt' in data) || isNullableIsoString(data.expiresAt))
+        && (!('expiresAtMs' in data) || data.expiresAtMs == null || data.expiresAtMs is int)
+        && data.maxMembers is int && data.maxMembers >= 0 && data.maxMembers <= 500
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, codeHash) {
+      return data.keys().hasAll([
+          'codeHash', 'workspaceId', 'workspaceName', 'ownerId',
+          'approvalMode', 'active', 'maxMembers', 'currentMemberCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'codeHash', 'workspaceId', 'workspaceName', 'ownerId',
+          'approvalMode', 'active', 'expiresAt', 'expiresAtMs',
+          'maxMembers', 'currentMemberCount', 'createdAt', 'updatedAt'
+        ])
+        && data.codeHash is string && data.codeHash == codeHash && isValidId(data.codeHash)
+        && data.workspaceId is string && isValidId(data.workspaceId)
+        && data.workspaceName is string && data.workspaceName.size() >= 2 && data.workspaceName.size() <= 100
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.approvalMode in ['auto', 'manual']
+        && data.active is bool
+        && (!('expiresAt' in data) || isNullableIsoString(data.expiresAt))
+        && (!('expiresAtMs' in data) || data.expiresAtMs == null || data.expiresAtMs is int)
+        && data.maxMembers is int && data.maxMembers >= 0 && data.maxMembers <= 500
+        && data.currentMemberCount is int && data.currentMemberCount >= 0 && data.currentMemberCount <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBotSecretDoc(data, wsId) {
+      return data.keys().hasAll(['workspaceId', 'ownerId', 'uploadSeal', 'botUsername', 'destinationType', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'ownerId', 'uploadSeal', 'botUsername', 'destinationType', 'destinationLabel', 'updatedAt'])
+        && data.workspaceId is string && data.workspaceId == wsId && isValidId(data.workspaceId)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.uploadSeal is string && data.uploadSeal.size() >= 16 && data.uploadSeal.size() <= 2000
+        && data.botUsername is string && data.botUsername.size() >= 1 && data.botUsername.size() <= 80
+        && data.destinationType in ['private_chat', 'channel', 'global_env']
+        && (!('destinationLabel' in data) || data.destinationLabel == null || (data.destinationLabel is string && data.destinationLabel.size() <= 120))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaSealDoc(data, wsId) {
+      return data.keys().hasAll(['workspaceId', 'ownerId', 'readSeal', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'ownerId', 'readSeal', 'updatedAt'])
+        && data.workspaceId is string && data.workspaceId == wsId && isValidId(data.workspaceId)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.readSeal is string && data.readSeal.size() >= 16 && data.readSeal.size() <= 2000
         && data.updatedAt is timestamp;
     }
 
@@ -99,7 +293,7 @@ service cloud.firestore {
         && data.id is string && data.id == activityId && isValidId(data.id)
         && data.type in [
           'download', 'visit', 'upload', 'folder_create', 'folder_update',
-          'trash_move', 'trash_restore', 'trash_purge', 'proofing'
+          'trash_move', 'trash_restore', 'trash_purge', 'proofing', 'team'
         ]
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 240
         && (!('folderId' in data) || data.folderId == null || (data.folderId is string && isValidId(data.folderId)))
@@ -113,7 +307,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'slug', 'name', 'description', 'isPublic', 'visibility', 'ownerId', 'ownerName',
-          'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId',
+          'workspaceId', 'sourceWorkspaceId', 'photoCount', 'totalBytes', 'rawCount', 'coverTelegramFileId',
           'expiresAt', 'deletedAt', 'createdAt', 'updatedAt'
         ])
         && data.id is string
@@ -132,6 +326,8 @@ service cloud.firestore {
         && data.ownerName is string
         && data.ownerName.size() >= 1
         && data.ownerName.size() <= 80
+        && (!('workspaceId' in data) || isNullableId(data.workspaceId))
+        && (!('sourceWorkspaceId' in data) || isNullableId(data.sourceWorkspaceId))
         && data.photoCount is int
         && data.photoCount >= 0
         && data.totalBytes is int
@@ -153,7 +349,6 @@ service cloud.firestore {
         && data.folderId == folderId
         && isValidId(data.folderId)
         && data.ownerId is string
-        && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.activeGalleryKey is string
         && isValidId(data.activeGalleryKey)
@@ -167,7 +362,6 @@ service cloud.firestore {
         && data.folderId == folderId
         && isValidId(data.folderId)
         && data.ownerId is string
-        && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.createdAt is timestamp;
     }
@@ -190,7 +384,6 @@ service cloud.firestore {
         && data.folderId == folderId
         && isValidId(data.folderId)
         && data.ownerId is string
-        && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.title is string
         && data.title.size() >= 1
@@ -260,7 +453,9 @@ service cloud.firestore {
       allow update: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'workspaceId', 'role', 'onboardingCompleted', 'updatedAt'
+        ])
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && isRecentServerTime(incoming().updatedAt);
@@ -294,6 +489,189 @@ service cloud.firestore {
       }
     }
 
+    match /workspaceInvites/{codeHash} {
+      allow get: if isSignedIn() && isValidId(codeHash);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(codeHash)
+        && isValidWorkspaceInvite(incoming(), codeHash)
+        && isWorkspaceOwner(incoming().workspaceId)
+        && incoming().ownerId == request.auth.uid
+        && isRecentServerTime(incoming().createdAt)
+        && isRecentServerTime(incoming().updatedAt);
+
+      allow update: if isSignedIn()
+        && isValidId(codeHash)
+        && isValidWorkspaceInvite(incoming(), codeHash)
+        && isRecentServerTime(incoming().updatedAt)
+        && (
+          (
+            isWorkspaceOwner(existing().workspaceId)
+            && incoming().codeHash == existing().codeHash
+            && incoming().workspaceId == existing().workspaceId
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+          )
+          || (
+            existing().active == true
+            && (existing().expiresAtMs == null || existing().expiresAtMs > request.time.toMillis())
+            && (existing().maxMembers == 0 || existing().currentMemberCount < existing().maxMembers)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentMemberCount', 'updatedAt'])
+            && incoming().currentMemberCount == existing().currentMemberCount + 1
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(codeHash)
+        && isWorkspaceOwner(existing().workspaceId);
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn()
+        && isValidId(workspaceId)
+        && (
+          existing().ownerId == request.auth.uid
+          || isWorkspaceMemberDocExists(workspaceId)
+        );
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming(), workspaceId)
+        && incoming().ownerId == request.auth.uid
+        && isRecentServerTime(incoming().createdAt)
+        && isRecentServerTime(incoming().updatedAt);
+
+      allow update: if isSignedIn()
+        && isValidId(workspaceId)
+        && existing().ownerId == request.auth.uid
+        && isValidWorkspace(incoming(), workspaceId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && isRecentServerTime(incoming().updatedAt);
+
+      allow delete: if isSignedIn()
+        && isValidId(workspaceId)
+        && existing().ownerId == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && (
+            memberUid == request.auth.uid
+            || isWorkspaceOwner(workspaceId)
+            || isActiveWorkspaceMember(workspaceId)
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(workspaceId)
+          && (isWorkspaceOwner(workspaceId) || isActiveWorkspaceMember(workspaceId));
+
+        allow create: if isSignedIn()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && memberUid == request.auth.uid
+          && isValidWorkspaceMember(incoming(), workspaceId, memberUid)
+          && isRecentServerTime(incoming().joinedAt)
+          && isRecentServerTime(incoming().updatedAt)
+          && (
+            (
+              isWorkspaceOwner(workspaceId)
+              && incoming().role == 'owner'
+              && incoming().status == 'active'
+            )
+            || (
+              incoming().role == 'editor'
+              && 'inviteCodeHash' in incoming()
+              && incoming().inviteCodeHash is string
+              && isValidInviteForWorkspace(incoming().inviteCodeHash, workspaceId)
+              && incoming().status == (
+                inviteDoc(incoming().inviteCodeHash).approvalMode == 'auto' ? 'active' : 'pending'
+              )
+            )
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isWorkspaceOwner(workspaceId)
+          && memberUid != request.auth.uid
+          && isValidWorkspaceMember(incoming(), workspaceId, memberUid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updatedAt'])
+          && incoming().role in ['editor', 'viewer']
+          && incoming().status in ['active', 'pending']
+          && incoming().uid == existing().uid
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().joinedAt == existing().joinedAt
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isSignedIn()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && (
+            (isWorkspaceOwner(workspaceId) && memberUid != request.auth.uid)
+            || (memberUid == request.auth.uid && existing().role != 'owner')
+          );
+      }
+
+      match /ownerConfig/{docId} {
+        allow get: if isValidId(workspaceId) && docId == 'invite' && isWorkspaceOwner(workspaceId);
+        allow list: if false;
+
+        allow create, update: if isValidId(workspaceId)
+          && docId == 'invite'
+          && isWorkspaceOwner(workspaceId)
+          && isValidOwnerInviteConfig(incoming(), workspaceId)
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isValidId(workspaceId) && docId == 'invite' && isWorkspaceOwner(workspaceId);
+      }
+
+      match /botSecrets/{docId} {
+        allow get: if isValidId(workspaceId)
+          && docId == 'upload'
+          && (isWorkspaceOwner(workspaceId) || isActiveWorkspaceMember(workspaceId));
+        allow list: if false;
+
+        allow create, update: if isValidId(workspaceId)
+          && docId == 'upload'
+          && isWorkspaceOwner(workspaceId)
+          && isValidBotSecretDoc(incoming(), workspaceId)
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isValidId(workspaceId) && docId == 'upload' && isWorkspaceOwner(workspaceId);
+      }
+
+      match /mediaSeal/{docId} {
+        allow get: if isValidId(workspaceId) && docId == 'reader';
+        allow list: if false;
+
+        allow create, update: if isValidId(workspaceId)
+          && docId == 'reader'
+          && isWorkspaceOwner(workspaceId)
+          && isValidMediaSealDoc(incoming(), workspaceId)
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isValidId(workspaceId) && docId == 'reader' && isWorkspaceOwner(workspaceId);
+      }
+
+      match /settings/{docId} {
+        allow get: if isValidId(workspaceId) && docId == 'default';
+        allow list: if false;
+
+        allow create, update: if isValidId(workspaceId)
+          && docId == 'default'
+          && isWorkspaceOwner(workspaceId)
+          && isValidWorkspaceSettings(incoming())
+          && isRecentServerTime(incoming().updatedAt);
+
+        allow delete: if isValidId(workspaceId) && docId == 'default' && isWorkspaceOwner(workspaceId);
+      }
+    }
+
     match /folders/{folderId} {
       allow get: if isValidId(folderId);
       allow list: if true;
@@ -302,17 +680,35 @@ service cloud.firestore {
         && isValidId(folderId)
         && isValidFolder(incoming(), folderId)
         && incoming().ownerId == request.auth.uid
+        && (!('workspaceId' in incoming()) || incoming().workspaceId == null || (
+          isActiveWorkspaceMember(incoming().workspaceId)
+          && workspaceMemberRole(incoming().workspaceId) in ['owner', 'editor']
+        ))
         && isRecentServerTime(incoming().createdAt)
         && isRecentServerTime(incoming().updatedAt);
 
       allow update: if isSignedIn()
         && isValidId(folderId)
-        && existing().ownerId == request.auth.uid
+        && canWriteFolderData(existing())
         && isValidFolder(incoming(), folderId)
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'description', 'isPublic', 'visibility', 'photoCount', 'totalBytes',
+          'name', 'description', 'isPublic', 'visibility', 'workspaceId', 'sourceWorkspaceId', 'photoCount', 'totalBytes',
           'rawCount', 'coverTelegramFileId', 'expiresAt', 'deletedAt', 'updatedAt'
         ])
+        && (!('workspaceId' in incoming()) || incoming().workspaceId == existing().workspaceId || (
+          existing().ownerId == request.auth.uid
+          && incoming().workspaceId is string
+          && isValidId(incoming().workspaceId)
+          && isActiveWorkspaceMember(incoming().workspaceId)
+          && workspaceMemberRole(incoming().workspaceId) in ['owner', 'editor']
+        ))
+        && (!('sourceWorkspaceId' in incoming()) || (
+          ('sourceWorkspaceId' in existing() && incoming().sourceWorkspaceId == existing().sourceWorkspaceId)
+          || (
+            existing().ownerId == request.auth.uid
+            && isNullableId(incoming().sourceWorkspaceId)
+          )
+        ))
         && incoming().id == existing().id
         && incoming().slug == existing().slug
         && incoming().ownerId == existing().ownerId
@@ -321,28 +717,28 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(folderId)
-        && existing().ownerId == request.auth.uid;
+        && canWriteFolderData(existing());
 
       match /ownerMeta/{docId} {
-        allow get: if isValidId(folderId) && docId == 'config' && isOwnerOfParentFolder(folderId);
+        allow get: if isValidId(folderId) && docId == 'config' && canReadParentFolder(folderId);
         allow list: if false;
 
         allow create: if isValidId(folderId)
           && docId == 'config'
-          && isOwnerOfParentFolder(folderId)
+          && canWriteParentFolder(folderId)
           && isValidFolderOwnerMeta(incoming(), folderId)
           && isRecentServerTime(incoming().updatedAt);
 
         allow update: if isValidId(folderId)
           && docId == 'config'
-          && isOwnerOfParentFolder(folderId)
+          && canWriteParentFolder(folderId)
           && isValidFolderOwnerMeta(incoming(), folderId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['activeGalleryKey', 'updatedAt'])
           && incoming().folderId == existing().folderId
           && incoming().ownerId == existing().ownerId
           && isRecentServerTime(incoming().updatedAt);
 
-        allow delete: if isValidId(folderId) && docId == 'config' && isOwnerOfParentFolder(folderId);
+        allow delete: if isValidId(folderId) && docId == 'config' && canWriteParentFolder(folderId);
       }
 
       match /pins/{pinHash} {
@@ -351,39 +747,40 @@ service cloud.firestore {
 
         allow create: if isValidId(folderId)
           && isValidId(pinHash)
-          && isOwnerOfParentFolder(folderId)
+          && canWriteParentFolder(folderId)
           && isValidFolderPin(incoming(), folderId)
           && isRecentServerTime(incoming().createdAt);
 
         allow update: if false;
 
-        allow delete: if isValidId(folderId) && isValidId(pinHash) && isOwnerOfParentFolder(folderId);
+        allow delete: if isValidId(folderId) && isValidId(pinHash) && canWriteParentFolder(folderId);
       }
 
       match /galleries/{galleryKey}/photos/{photoId} {
         allow get: if isValidId(folderId) && isValidId(galleryKey) && isValidId(photoId) && (
           (galleryKey == 'public' && isFolderPublicParent(folderId))
-          || isOwnerOfParentFolder(folderId)
+          || canReadParentFolder(folderId)
           || (galleryKey != 'public' && exists(/databases/$(database)/documents/folders/$(folderId)/pins/$(galleryKey)))
         );
 
         allow list: if isValidId(folderId) && isValidId(galleryKey) && (
           (galleryKey == 'public' && isFolderPublicParent(folderId))
-          || isOwnerOfParentFolder(folderId)
+          || canReadParentFolder(folderId)
           || (galleryKey != 'public' && exists(/databases/$(database)/documents/folders/$(folderId)/pins/$(galleryKey)))
         );
 
         allow create: if isValidId(folderId)
           && isValidId(galleryKey)
           && isValidId(photoId)
-          && isOwnerOfParentFolder(folderId)
+          && canWriteParentFolder(folderId)
           && isValidPhoto(incoming(), folderId, photoId)
+          && incoming().ownerId == request.auth.uid
           && isRecentServerTime(incoming().createdAt);
 
         allow update: if isValidId(folderId)
           && isValidId(galleryKey)
           && isValidId(photoId)
-          && isOwnerOfParentFolder(folderId)
+          && canWriteParentFolder(folderId)
           && isValidPhoto(incoming(), folderId, photoId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'tags', 'deletedAt'])
           && incoming().id == existing().id
@@ -394,12 +791,12 @@ service cloud.firestore {
         allow delete: if isValidId(folderId)
           && isValidId(galleryKey)
           && isValidId(photoId)
-          && isOwnerOfParentFolder(folderId);
+          && canWriteParentFolder(folderId);
       }
 
-      // Append-only public visit/download analytics events (readable/deletable only by owner)
+      // Append-only public visit/download analytics events (readable/deletable by workspace team)
       match /analyticsEvents/{eventId} {
-        allow get, list: if isValidId(folderId) && isOwnerOfParentFolder(folderId);
+        allow get, list: if isValidId(folderId) && canReadParentFolder(folderId);
 
         allow create: if isValidId(folderId)
           && isValidId(eventId)
@@ -407,12 +804,12 @@ service cloud.firestore {
           && isValidAnalyticsEvent(incoming(), folderId, eventId);
 
         allow update: if false;
-        allow delete: if isValidId(folderId) && isValidId(eventId) && isOwnerOfParentFolder(folderId);
+        allow delete: if isValidId(folderId) && isValidId(eventId) && canWriteParentFolder(folderId);
       }
 
-      // Client proofing selections submitted by gallery visitors (readable/deletable only by owner)
+      // Client proofing selections submitted by gallery visitors (readable/deletable by workspace team)
       match /proofing/{selectionId} {
-        allow get, list: if isValidId(folderId) && isOwnerOfParentFolder(folderId);
+        allow get, list: if isValidId(folderId) && canReadParentFolder(folderId);
 
         allow create: if isValidId(folderId)
           && isValidId(selectionId)
@@ -420,7 +817,7 @@ service cloud.firestore {
           && isValidProofingSelection(incoming(), folderId, selectionId);
 
         allow update: if false;
-        allow delete: if isValidId(folderId) && isValidId(selectionId) && isOwnerOfParentFolder(folderId);
+        allow delete: if isValidId(folderId) && isValidId(selectionId) && canWriteParentFolder(folderId);
       }
     }
   }

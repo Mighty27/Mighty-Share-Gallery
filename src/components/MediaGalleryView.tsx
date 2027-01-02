@@ -49,6 +49,7 @@ interface MediaGalleryViewProps {
   activeMedia: MediaItem[];
   selectedFolderFilter: string;
   hideFolderFilter?: boolean;
+  readOnly?: boolean;
   onChangeFolderFilter: (folderId: string) => void;
   onOpenUpload: (folderId?: string) => void;
   onOpenLightbox: (media: MediaItem) => void;
@@ -75,6 +76,7 @@ export function MediaGalleryView({
   activeMedia,
   selectedFolderFilter,
   hideFolderFilter = false,
+  readOnly = false,
   onChangeFolderFilter,
   onOpenUpload,
   onOpenLightbox,
@@ -226,6 +228,7 @@ export function MediaGalleryView({
           photoId={item.id}
           telegramFileId={item.telegramFileId}
           thumbTelegramFileId={item.thumbTelegramFileId}
+          readSeal={item.readSeal}
           assetUrl={
             item.thumbnailUrl && !item.thumbnailUrl.startsWith('/api/')
               ? item.thumbnailUrl
@@ -376,7 +379,7 @@ export function MediaGalleryView({
               <span>Info</span>
             </button>
 
-            {filtered.length > 0 && (
+            {!readOnly && filtered.length > 0 && (
               <button
                 type="button"
                 onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))}
@@ -391,7 +394,7 @@ export function MediaGalleryView({
               </button>
             )}
 
-            {!hideFolderFilter && (
+            {!readOnly && !hideFolderFilter && (
               <button
                 type="button"
                 onClick={() =>
@@ -408,7 +411,7 @@ export function MediaGalleryView({
       </div>
 
       {/* Bulk Action Bar */}
-      {selectionMode && (
+      {!readOnly && selectionMode && (
         <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white dark:bg-[#121215] border border-[#4F46E5]/40 dark:border-[#6366F1]/40 shadow-lg">
           <div className="flex items-center gap-3 text-xs">
             <span className="font-mono tabular-nums font-semibold text-[#111827] dark:text-[#F4F4F5]">
@@ -499,18 +502,22 @@ export function MediaGalleryView({
             Belum ada file media yang cocok
           </p>
           <p className="text-xs text-[#6B7280] dark:text-[#71717A] max-w-md mx-auto">
-            Unggah foto atau ubah filter folder dan kata kunci pencarian untuk menampilkan aset Anda.
+            {readOnly
+              ? 'Ubah filter folder atau kata kunci pencarian untuk menampilkan aset.'
+              : 'Unggah foto atau ubah filter folder dan kata kunci pencarian untuk menampilkan aset Anda.'}
           </p>
-          <button
-            type="button"
-            onClick={() =>
-              onOpenUpload(selectedFolderFilter !== 'all' ? selectedFolderFilter : undefined)
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Unggah Media</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenUpload(selectedFolderFilter !== 'all' ? selectedFolderFilter : undefined)
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Unggah Media</span>
+            </button>
+          )}
         </div>
       ) : viewMode === 'single' ? (
         /* Mode 0: Single Photo Large Showcase (1 photo per row, natural aspect ratio) */
@@ -628,15 +635,17 @@ export function MediaGalleryView({
                           <Download className="w-3.5 h-3.5" />
                           <span>Unduh</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmTrashId(item.id)}
-                          className="p-1.5 rounded-md text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
-                          title="Pindahkan ke Sampah"
-                          aria-label={`Pindahkan ${item.title} ke Sampah`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTrashId(item.id)}
+                            className="p-1.5 rounded-md text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
+                            title="Pindahkan ke Sampah"
+                            aria-label={`Pindahkan ${item.title} ke Sampah`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     ))}
                 </div>
@@ -785,14 +794,16 @@ export function MediaGalleryView({
                           <Download className="w-3 h-3" />
                           <span>Unduh</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmTrashId(item.id)}
-                          className="p-1 rounded text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] cursor-pointer"
-                          aria-label={`Pindahkan ${item.title} ke Sampah`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTrashId(item.id)}
+                            className="p-1 rounded text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] cursor-pointer"
+                            aria-label={`Pindahkan ${item.title} ke Sampah`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     ))}
                 </div>
@@ -903,15 +914,17 @@ export function MediaGalleryView({
                         >
                           <Download className="w-4 h-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmTrashId(item.id)}
-                          title="Pindahkan ke Sampah"
-                          aria-label={`Pindahkan ${item.title} ke Sampah`}
-                          className="p-2 rounded-lg text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTrashId(item.id)}
+                            title="Pindahkan ke Sampah"
+                            aria-label={`Pindahkan ${item.title} ke Sampah`}
+                            className="p-2 rounded-lg text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -1037,15 +1050,17 @@ export function MediaGalleryView({
                           <Download className="w-3.5 h-3.5" />
                           <span>Unduh</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmTrashId(item.id)}
-                          className="p-1 rounded-md text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
-                          title="Pindahkan ke Sampah"
-                          aria-label={`Pindahkan ${item.title} ke Sampah`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTrashId(item.id)}
+                            className="p-1 rounded-md text-[#6B7280] dark:text-[#71717A] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/40 transition-colors cursor-pointer"
+                            title="Pindahkan ke Sampah"
+                            aria-label={`Pindahkan ${item.title} ke Sampah`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     ))}
                 </div>

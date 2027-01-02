@@ -15,15 +15,25 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, getUserProfile, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ActivityLog,
   AnalyticsEventRecord,
   ExifSummary,
   FolderItem,
   FolderStatus,
+  InviteExpiryPreset,
   PhotoItem,
   ProofingSelection,
+  TeamApprovalMode,
+  UserProfileRecord,
+  WorkspaceBotRuntime,
+  WorkspaceDestinationType,
+  WorkspaceInviteConfig,
+  WorkspaceMember,
+  WorkspaceMemberStatus,
+  WorkspaceRecord,
+  WorkspaceRole,
   WorkspaceSettings,
 } from '../types';
 
@@ -62,6 +72,12 @@ function nullableString(val: unknown): string | null {
 
 export async function hashFolderPin(folderId: string, pin: string): Promise<string> {
   const payload = new TextEncoder().encode(`lensaarsip-pin:${folderId}:${pin.trim()}`);
+  const digest = await crypto.subtle.digest('SHA-256', payload);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function hashTeamInviteCodeClient(normalizedCode: string): Promise<string> {
+  const payload = new TextEncoder().encode(`mightyshare-team:${normalizedCode.trim().toUpperCase()}`);
   const digest = await crypto.subtle.digest('SHA-256', payload);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -200,6 +216,8 @@ function mapFolderDoc(data: Record<string, unknown>, currentUserId?: string | nu
     isOwner,
     ownerId,
     ownerName: typeof data.ownerName === 'string' ? data.ownerName : null,
+    workspaceId: nullableString(data.workspaceId),
+    sourceWorkspaceId: nullableString(data.sourceWorkspaceId),
     photoCount: typeof data.photoCount === 'number' ? data.photoCount : 0,
     totalBytes: typeof data.totalBytes === 'number' ? data.totalBytes : 0,
     rawCount: typeof data.rawCount === 'number' ? data.rawCount : 0,
@@ -257,17 +275,36 @@ export async function listDiscoverableFolders(
   }
 }
 
-export async function listMyFolders(currentUserId: string): Promise<FolderItem[]> {
+export async function listMyFolders(
+  currentUserId: string,
+  workspaceId?: string | null
+): Promise<FolderItem[]> {
   const path = 'folders';
   try {
-    const q = query(
-      collection(db, path),
-      where('ownerId', '==', currentUserId),
-      limit(100)
+    const byId = new Map<string, FolderItem>();
+    const ownerSnap = await getDocs(
+      query(collection(db, path), where('ownerId', '==', currentUserId), limit(100))
     );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => mapFolderDoc(d.data(), currentUserId));
-    return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    for (const d of ownerSnap.docs) {
+      const item = mapFolderDoc(d.data(), currentUserId);
+      byId.set(item.id, item);
+    }
+
+    if (workspaceId && workspaceId.trim().length > 0) {
+      try {
+        const wsSnap = await getDocs(
+          query(collection(db, path), where('workspaceId', '==', workspaceId), limit(150))
+        );
+        for (const d of wsSnap.docs) {
+          const item = mapFolderDoc(d.data(), currentUserId);
+          byId.set(item.id, item);
+        }
+      } catch {
+        // Fallback to ownerId list if workspace query fails before membership sync
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -296,6 +333,7 @@ export async function createFolderRecord(params: {
   pin: string;
   ownerId: string;
   ownerName: string;
+  workspaceId?: string | null;
   expiresAt?: string | null;
 }): Promise<FolderItem> {
   const folderId = `fld_${randomHex(12)}`;
@@ -315,6 +353,7 @@ export async function createFolderRecord(params: {
     visibility === 'private' ? `priv_${randomHex(16)}` : params.pin.trim();
   const galleryKey = isPublic ? 'public' : await hashFolderPin(folderId, effectiveSecret);
   const expiresAt = params.expiresAt || null;
+  const cleanWorkspaceId = params.workspaceId?.trim() || null;
 
   const folderPath = `folders/${folderId}`;
   try {
@@ -327,6 +366,7 @@ export async function createFolderRecord(params: {
       visibility,
       ownerId: params.ownerId,
       ownerName,
+      ...(cleanWorkspaceId ? { workspaceId: cleanWorkspaceId } : {}),
       photoCount: 0,
       totalBytes: 0,
       rawCount: 0,
@@ -377,6 +417,7 @@ export async function createFolderRecord(params: {
     isOwner: true,
     ownerId: params.ownerId,
     ownerName,
+    workspaceId: cleanWorkspaceId,
     photoCount: 0,
     totalBytes: 0,
     rawCount: 0,
@@ -477,14 +518,12 @@ export async function updateFolderRecord(params: {
 
     const metaPath = `folders/${folder.id}/ownerMeta/config`;
     try {
-      await setDoc(doc(db, 'folders', folder.id, 'ownerMeta', 'config'), {
-        folderId: folder.id,
-        ownerId: params.ownerId,
+      await updateDoc(doc(db, 'folders', folder.id, 'ownerMeta', 'config'), {
         activeGalleryKey: newKey,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, metaPath);
+      handleFirestoreError(err, OperationType.UPDATE, metaPath);
     }
 
     if (oldKey !== 'public') {
@@ -1142,5 +1181,864 @@ export async function listCloudActivities(userId: string): Promise<ActivityLog[]
     });
   } catch {
     return [];
+  }
+}
+
+// --- Team Workspace, Onboarding & Bot Seals ---
+
+export const EMPTY_BOT_RUNTIME: WorkspaceBotRuntime = {
+  configured: false,
+  botUsername: null,
+  destinationType: 'global_env',
+  destinationLabel: null,
+  uploadSeal: null,
+  readSeal: null,
+  source: 'none',
+  error: null,
+};
+
+function mapWorkspaceSettingsDoc(d: Record<string, unknown>): Partial<WorkspaceSettings> {
+  return {
+    workspaceName: typeof d.workspaceName === 'string' ? d.workspaceName : undefined,
+    shareDomain: typeof d.shareDomain === 'string' ? d.shareDomain : undefined,
+    allowOriginalDownload:
+      typeof d.allowOriginalDownload === 'boolean' ? d.allowOriginalDownload : undefined,
+    autoWatermark: typeof d.autoWatermark === 'boolean' ? d.autoWatermark : undefined,
+    allowClientProofing:
+      typeof d.allowClientProofing === 'boolean' ? d.allowClientProofing : undefined,
+    defaultExpiryDays:
+      d.defaultExpiryDays === 0 || d.defaultExpiryDays === 7 || d.defaultExpiryDays === 30
+        ? d.defaultExpiryDays
+        : undefined,
+    trashRetentionDays:
+      d.trashRetentionDays === 7 ||
+      d.trashRetentionDays === 14 ||
+      d.trashRetentionDays === 30 ||
+      d.trashRetentionDays === 60
+        ? d.trashRetentionDays
+        : undefined,
+    storageLimitMb: typeof d.storageLimitMb === 'number' ? d.storageLimitMb : undefined,
+  };
+}
+
+export async function loadWorkspaceSettingsById(
+  workspaceId: string
+): Promise<Partial<WorkspaceSettings> | null> {
+  try {
+    const snap = await getDoc(doc(db, 'workspaces', workspaceId, 'settings', 'default'));
+    if (!snap.exists()) return null;
+    return mapWorkspaceSettingsDoc(snap.data() as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveWorkspaceSettingsById(
+  workspaceId: string,
+  settings: WorkspaceSettings
+): Promise<void> {
+  await setDoc(doc(db, 'workspaces', workspaceId, 'settings', 'default'), {
+    workspaceName: settings.workspaceName.trim().slice(0, 100) || 'Mighty Share Workspace',
+    shareDomain: settings.shareDomain.trim().slice(0, 160),
+    allowOriginalDownload: Boolean(settings.allowOriginalDownload),
+    autoWatermark: Boolean(settings.autoWatermark),
+    allowClientProofing: Boolean(settings.allowClientProofing ?? true),
+    defaultExpiryDays: settings.defaultExpiryDays,
+    trashRetentionDays: settings.trashRetentionDays,
+    storageLimitMb: Math.min(1048576, Math.max(100, Math.round(settings.storageLimitMb || 5120))),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function loadWorkspaceReadSeal(workspaceId: string): Promise<string | null> {
+  if (!workspaceId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'workspaces', workspaceId, 'mediaSeal', 'reader'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { readSeal?: unknown };
+    return typeof data.readSeal === 'string' && data.readSeal.trim().length > 0
+      ? data.readSeal.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface LoadedWorkspaceContext {
+  profile: UserProfileRecord | null;
+  workspace: WorkspaceRecord | null;
+  member: WorkspaceMember | null;
+  botRuntime: WorkspaceBotRuntime;
+  settings: Partial<WorkspaceSettings> | null;
+  needsOnboarding: boolean;
+  wasRemovedFromTeam: boolean;
+}
+
+export async function loadWorkspaceContext(uid: string): Promise<LoadedWorkspaceContext> {
+  const rawProfile = await getUserProfile(uid);
+  const profile: UserProfileRecord | null = rawProfile
+    ? {
+        uid: rawProfile.uid,
+        displayName: rawProfile.displayName,
+        email: rawProfile.email,
+        workspaceId: rawProfile.workspaceId ?? null,
+        role: rawProfile.role ?? null,
+        onboardingCompleted: Boolean(rawProfile.onboardingCompleted),
+        createdAt: timestampToIso(rawProfile.createdAt),
+        updatedAt: timestampToIso(rawProfile.updatedAt),
+      }
+    : null;
+
+  const wsId = profile?.workspaceId?.trim() || null;
+  if (!wsId) {
+    return {
+      profile,
+      workspace: null,
+      member: null,
+      botRuntime: EMPTY_BOT_RUNTIME,
+      settings: null,
+      needsOnboarding: true,
+      wasRemovedFromTeam: false,
+    };
+  }
+
+  let wsSnap;
+  let memSnap;
+  try {
+    [wsSnap, memSnap] = await Promise.all([
+      getDoc(doc(db, 'workspaces', wsId)),
+      getDoc(doc(db, 'workspaces', wsId, 'members', uid)),
+    ]);
+  } catch {
+    return {
+      profile,
+      workspace: null,
+      member: null,
+      botRuntime: EMPTY_BOT_RUNTIME,
+      settings: null,
+      needsOnboarding: true,
+      wasRemovedFromTeam: true,
+    };
+  }
+
+  if (!wsSnap.exists() || !memSnap.exists()) {
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        workspaceId: null,
+        role: null,
+        onboardingCompleted: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // ignore cleanup failure
+    }
+    return {
+      profile: profile
+        ? { ...profile, workspaceId: null, role: null, onboardingCompleted: false }
+        : null,
+      workspace: null,
+      member: null,
+      botRuntime: EMPTY_BOT_RUNTIME,
+      settings: null,
+      needsOnboarding: true,
+      wasRemovedFromTeam: true,
+    };
+  }
+
+  const wsData = wsSnap.data() as Record<string, unknown>;
+  const workspace: WorkspaceRecord = {
+    id: String(wsData.id || wsSnap.id),
+    name: String(wsData.name || 'Mighty Share Workspace'),
+    ownerId: String(wsData.ownerId || ''),
+    ownerName: String(wsData.ownerName || 'Owner'),
+    botUsername: nullableString(wsData.botUsername),
+    botConfigured: Boolean(wsData.botConfigured),
+    destinationType:
+      wsData.destinationType === 'private_chat' || wsData.destinationType === 'channel'
+        ? wsData.destinationType
+        : 'global_env',
+    destinationLabel: nullableString(wsData.destinationLabel),
+    createdAt: timestampToIso(wsData.createdAt),
+    updatedAt: timestampToIso(wsData.updatedAt),
+  };
+
+  const mData = memSnap.data() as Record<string, unknown>;
+  const memberRole: WorkspaceRole =
+    mData.role === 'owner' || mData.role === 'viewer' ? mData.role : 'editor';
+  const memberStatus: WorkspaceMemberStatus =
+    mData.status === 'pending' ? 'pending' : 'active';
+  const member: WorkspaceMember = {
+    uid: String(mData.uid || uid),
+    workspaceId: wsId,
+    name: String(mData.name || profile?.displayName || 'Anggota'),
+    email: String(mData.email || profile?.email || ''),
+    role: memberRole,
+    status: memberStatus,
+    joinedAt: timestampToIso(mData.joinedAt),
+    updatedAt: timestampToIso(mData.updatedAt),
+  };
+
+  if (memberStatus === 'pending') {
+    return {
+      profile,
+      workspace,
+      member,
+      botRuntime: EMPTY_BOT_RUNTIME,
+      settings: null,
+      needsOnboarding: true,
+      wasRemovedFromTeam: false,
+    };
+  }
+
+  if (profile && (!profile.onboardingCompleted || profile.role !== memberRole)) {
+    updateDoc(doc(db, 'users', uid), {
+      role: memberRole,
+      onboardingCompleted: true,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    void migrateOwnedFoldersToWorkspace(uid, wsId).catch(() => 0);
+  }
+
+  const [secretSnap, readSeal, wsSettings] = await Promise.all([
+    getDoc(doc(db, 'workspaces', wsId, 'botSecrets', 'upload')).catch(() => null),
+    loadWorkspaceReadSeal(wsId),
+    loadWorkspaceSettingsById(wsId),
+  ]);
+
+  let botRuntime: WorkspaceBotRuntime = EMPTY_BOT_RUNTIME;
+  if (secretSnap && secretSnap.exists()) {
+    const sData = secretSnap.data() as Record<string, unknown>;
+    const uploadSeal = nullableString(sData.uploadSeal);
+    const botUsername = nullableString(sData.botUsername) || workspace.botUsername;
+    if (uploadSeal && botUsername) {
+      botRuntime = {
+        configured: true,
+        botUsername,
+        destinationType:
+          sData.destinationType === 'channel'
+            ? 'channel'
+            : sData.destinationType === 'private_chat'
+            ? 'private_chat'
+            : workspace.destinationType,
+        destinationLabel: nullableString(sData.destinationLabel) || workspace.destinationLabel,
+        uploadSeal,
+        readSeal,
+        source: 'workspace',
+        error: null,
+      };
+    }
+  }
+
+  return {
+    profile: profile
+      ? { ...profile, role: memberRole, onboardingCompleted: true }
+      : null,
+    workspace,
+    member,
+    botRuntime,
+    settings: wsSettings,
+    needsOnboarding: false,
+    wasRemovedFromTeam: false,
+  };
+}
+
+export async function createPersonalWorkspaceClient(params: {
+  user: { uid: string; name: string; email: string };
+  workspaceId: string;
+  workspaceName: string;
+  botUsername: string | null;
+  destinationType: WorkspaceDestinationType;
+  destinationLabel: string | null;
+  uploadSeal: string | null;
+  readSeal: string | null;
+  shareDomain?: string;
+}): Promise<WorkspaceRecord> {
+  const cleanName = params.workspaceName.trim().slice(0, 100) || 'Mighty Share Studio';
+  const cleanOwnerName = params.user.name.trim().slice(0, 80) || 'Fotografer';
+  const cleanEmail = params.user.email.trim().toLowerCase().slice(0, 160);
+  const botConfigured = Boolean(params.uploadSeal && params.readSeal && params.botUsername);
+  const cleanDomain =
+    (params.shareDomain || (typeof window !== 'undefined' ? window.location.host : 'mightyshare.id'))
+      .trim()
+      .slice(0, 160) || 'mightyshare.id';
+
+  // Ensure /users/{uid} exists before we updateDoc on it
+  const existingProfile = await getUserProfile(params.user.uid);
+  if (!existingProfile) {
+    await setDoc(doc(db, 'users', params.user.uid), {
+      uid: params.user.uid,
+      displayName: cleanOwnerName,
+      email: cleanEmail || `${params.user.uid}@mightyshare.local`,
+      workspaceId: null,
+      role: null,
+      onboardingCompleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // Step 1: Create root workspace doc first so security rules `isWorkspaceOwner` can read it
+  await setDoc(doc(db, 'workspaces', params.workspaceId), {
+    id: params.workspaceId,
+    name: cleanName,
+    ownerId: params.user.uid,
+    ownerName: cleanOwnerName,
+    botUsername: params.botUsername || null,
+    botConfigured,
+    destinationType: params.destinationType,
+    destinationLabel: params.destinationLabel || null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // Step 2: Create owner member, bot seals (if personal bot configured), workspace settings, and link /users/{uid}
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'workspaces', params.workspaceId, 'members', params.user.uid), {
+    uid: params.user.uid,
+    workspaceId: params.workspaceId,
+    name: cleanOwnerName,
+    email: cleanEmail || `${params.user.uid}@mightyshare.local`,
+    role: 'owner',
+    status: 'active',
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (botConfigured && params.uploadSeal && params.readSeal && params.botUsername) {
+    batch.set(doc(db, 'workspaces', params.workspaceId, 'botSecrets', 'upload'), {
+      workspaceId: params.workspaceId,
+      ownerId: params.user.uid,
+      uploadSeal: params.uploadSeal,
+      botUsername: params.botUsername.slice(0, 80),
+      destinationType: params.destinationType,
+      destinationLabel: params.destinationLabel || null,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', params.workspaceId, 'mediaSeal', 'reader'), {
+      workspaceId: params.workspaceId,
+      ownerId: params.user.uid,
+      readSeal: params.readSeal,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(db, 'workspaces', params.workspaceId, 'settings', 'default'), {
+    workspaceName: cleanName,
+    shareDomain: cleanDomain,
+    allowOriginalDownload: true,
+    autoWatermark: false,
+    allowClientProofing: true,
+    defaultExpiryDays: 0,
+    trashRetentionDays: 30,
+    storageLimitMb: 5120,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.update(doc(db, 'users', params.user.uid), {
+    workspaceId: params.workspaceId,
+    role: 'owner',
+    onboardingCompleted: true,
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+
+  // Step 3: Backfill workspaceId onto any legacy owner folders so old folders join the workspace cleanly
+  try {
+    const legacySnap = await getDocs(
+      query(collection(db, 'folders'), where('ownerId', '==', params.user.uid), limit(100))
+    );
+    const toMigrate = legacySnap.docs.filter((d) => {
+      const fData = d.data() as { workspaceId?: unknown };
+      return !fData.workspaceId;
+    });
+    for (let i = 0; i < toMigrate.length; i += 400) {
+      const chunk = toMigrate.slice(i, i + 400);
+      const migBatch = writeBatch(db);
+      for (const fDoc of chunk) {
+        migBatch.update(fDoc.ref, {
+          workspaceId: params.workspaceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await migBatch.commit();
+    }
+  } catch {
+    // Non-fatal migration best-effort
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    id: params.workspaceId,
+    name: cleanName,
+    ownerId: params.user.uid,
+    ownerName: cleanOwnerName,
+    botUsername: params.botUsername || null,
+    botConfigured,
+    destinationType: params.destinationType,
+    destinationLabel: params.destinationLabel || null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function updateWorkspaceBotConfigClient(params: {
+  workspaceId: string;
+  ownerId: string;
+  botUsername: string;
+  destinationType: WorkspaceDestinationType;
+  destinationLabel: string | null;
+  uploadSeal: string;
+  readSeal: string;
+}): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'workspaces', params.workspaceId), {
+    botUsername: params.botUsername.slice(0, 80),
+    botConfigured: true,
+    destinationType: params.destinationType,
+    destinationLabel: params.destinationLabel || null,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'workspaces', params.workspaceId, 'botSecrets', 'upload'), {
+    workspaceId: params.workspaceId,
+    ownerId: params.ownerId,
+    uploadSeal: params.uploadSeal,
+    botUsername: params.botUsername.slice(0, 80),
+    destinationType: params.destinationType,
+    destinationLabel: params.destinationLabel || null,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'workspaces', params.workspaceId, 'mediaSeal', 'reader'), {
+    workspaceId: params.workspaceId,
+    ownerId: params.ownerId,
+    readSeal: params.readSeal,
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+export async function migrateOwnedFoldersToWorkspace(
+  ownerUid: string,
+  targetWorkspaceId: string
+): Promise<number> {
+  const cleanTarget = targetWorkspaceId.trim();
+  if (!ownerUid.trim() || !cleanTarget) return 0;
+
+  const snap = await getDocs(
+    query(collection(db, 'folders'), where('ownerId', '==', ownerUid), limit(200))
+  );
+  const toMove = snap.docs.filter((d) => {
+    const fData = d.data() as { workspaceId?: unknown };
+    return fData.workspaceId !== cleanTarget;
+  });
+  if (toMove.length === 0) return 0;
+
+  for (let i = 0; i < toMove.length; i += 400) {
+    const chunk = toMove.slice(i, i + 400);
+    const migBatch = writeBatch(db);
+    for (const fDoc of chunk) {
+      const fData = fDoc.data() as { workspaceId?: unknown; sourceWorkspaceId?: unknown };
+      const oldWsId =
+        typeof fData.workspaceId === 'string' && fData.workspaceId.trim().length > 0
+          ? fData.workspaceId.trim()
+          : null;
+      const hasSource =
+        typeof fData.sourceWorkspaceId === 'string' && fData.sourceWorkspaceId.trim().length > 0;
+      migBatch.update(fDoc.ref, {
+        workspaceId: cleanTarget,
+        ...(!hasSource && oldWsId && oldWsId !== cleanTarget
+          ? { sourceWorkspaceId: oldWsId }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await migBatch.commit();
+  }
+  return toMove.length;
+}
+
+export async function joinTeamByInviteCodeClient(params: {
+  user: { uid: string; name: string; email: string };
+  rawCode: string;
+}): Promise<{
+  status: WorkspaceMemberStatus;
+  workspaceId: string;
+  workspaceName: string;
+  movedFolderCount: number;
+}> {
+  const trimmed = params.rawCode.trim().toUpperCase();
+  if (!/^MSG-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(trimmed)) {
+    throw new Error('Format kode tim tidak valid. Gunakan format contoh: MSG-XXXX-XXXX.');
+  }
+
+  let codeHash = await hashTeamInviteCodeClient(trimmed);
+  const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+  if (idToken) {
+    const resp = await fetch('/api/teams/join', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ inviteCode: trimmed }),
+    });
+    const payload = (await resp.json().catch(() => ({}))) as {
+      codeHash?: string;
+      error?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(payload.error || 'Gagal memvalidasi kode tim di server.');
+    }
+    if (payload.codeHash) {
+      codeHash = payload.codeHash;
+    }
+  }
+
+  const inviteRef = doc(db, 'workspaceInvites', codeHash);
+  const inviteSnap = await getDoc(inviteRef);
+  if (!inviteSnap.exists()) {
+    throw new Error('Kode tim tidak ditemukan. Periksa kembali kode undangan Anda.');
+  }
+
+  const inv = inviteSnap.data() as {
+    workspaceId: string;
+    workspaceName: string;
+    approvalMode: TeamApprovalMode;
+    active: boolean;
+    expiresAtMs?: number | null;
+    maxMembers: number;
+    currentMemberCount: number;
+  };
+
+  if (!inv.active) {
+    throw new Error('Kode tim sudah dinonaktifkan oleh Ketua Tim.');
+  }
+  if (typeof inv.expiresAtMs === 'number' && inv.expiresAtMs <= Date.now()) {
+    throw new Error('Kode tim ini sudah kedaluwarsa. Minta kode baru kepada Ketua Tim.');
+  }
+  if (inv.maxMembers > 0 && inv.currentMemberCount >= inv.maxMembers) {
+    throw new Error('Batas maksimal anggota untuk kode tim ini sudah penuh.');
+  }
+
+  const cleanName = params.user.name.trim().slice(0, 80) || 'Anggota Tim';
+  const cleanEmail =
+    params.user.email.trim().toLowerCase().slice(0, 160) || `${params.user.uid}@mightyshare.local`;
+  const existingProfile = await getUserProfile(params.user.uid);
+  if (!existingProfile) {
+    await setDoc(doc(db, 'users', params.user.uid), {
+      uid: params.user.uid,
+      displayName: cleanName,
+      email: cleanEmail,
+      workspaceId: null,
+      role: null,
+      onboardingCompleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const memberRef = doc(db, 'workspaces', inv.workspaceId, 'members', params.user.uid);
+  const existingMember = await getDoc(memberRef).catch(() => null);
+  if (existingMember && existingMember.exists()) {
+    const mData = existingMember.data() as { status?: WorkspaceMemberStatus; role?: WorkspaceRole };
+    const st: WorkspaceMemberStatus = mData.status === 'pending' ? 'pending' : 'active';
+    const rl: WorkspaceRole =
+      mData.role === 'owner' || mData.role === 'viewer' ? mData.role : 'editor';
+    await updateDoc(doc(db, 'users', params.user.uid), {
+      workspaceId: inv.workspaceId,
+      role: rl,
+      onboardingCompleted: st === 'active',
+      updatedAt: serverTimestamp(),
+    });
+    const movedFolderCount =
+      st === 'active'
+        ? await migrateOwnedFoldersToWorkspace(params.user.uid, inv.workspaceId).catch(() => 0)
+        : 0;
+    return {
+      status: st,
+      workspaceId: inv.workspaceId,
+      workspaceName: inv.workspaceName,
+      movedFolderCount,
+    };
+  }
+
+  const joinStatus: WorkspaceMemberStatus = inv.approvalMode === 'auto' ? 'active' : 'pending';
+  const batch = writeBatch(db);
+  batch.set(memberRef, {
+    uid: params.user.uid,
+    workspaceId: inv.workspaceId,
+    name: cleanName,
+    email: cleanEmail,
+    role: 'editor',
+    status: joinStatus,
+    inviteCodeHash: codeHash,
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(inviteRef, {
+    currentMemberCount: increment(1),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'users', params.user.uid), {
+    workspaceId: inv.workspaceId,
+    role: 'editor',
+    onboardingCompleted: joinStatus === 'active',
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  const movedFolderCount =
+    joinStatus === 'active'
+      ? await migrateOwnedFoldersToWorkspace(params.user.uid, inv.workspaceId).catch(() => 0)
+      : 0;
+
+  return {
+    status: joinStatus,
+    workspaceId: inv.workspaceId,
+    workspaceName: inv.workspaceName,
+    movedFolderCount,
+  };
+}
+
+export async function cancelPendingJoinClient(uid: string, workspaceId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'members', uid));
+  } catch {
+    // ignore if already removed by owner
+  }
+  await updateDoc(doc(db, 'users', uid), {
+    workspaceId: null,
+    role: null,
+    onboardingCompleted: false,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function getOwnerInviteConfig(
+  workspaceId: string
+): Promise<WorkspaceInviteConfig | null> {
+  const snap = await getDoc(doc(db, 'workspaces', workspaceId, 'ownerConfig', 'invite'));
+  if (!snap.exists()) return null;
+  const d = snap.data() as Record<string, unknown>;
+  const activeCodeHash = String(d.activeCodeHash || '');
+  let currentMemberCount = 0;
+  if (activeCodeHash) {
+    try {
+      const invSnap = await getDoc(doc(db, 'workspaceInvites', activeCodeHash));
+      if (invSnap.exists()) {
+        currentMemberCount = Number((invSnap.data() as { currentMemberCount?: number }).currentMemberCount || 0);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    workspaceId,
+    activeCode: String(d.activeCode || ''),
+    activeCodeHash,
+    approvalMode: d.approvalMode === 'manual' ? 'manual' : 'auto',
+    expiryPreset:
+      d.expiryPreset === '7d' || d.expiryPreset === '30d' ? d.expiryPreset : 'never',
+    expiresAt: nullableString(d.expiresAt),
+    expiresAtMs: typeof d.expiresAtMs === 'number' ? d.expiresAtMs : null,
+    maxMembers: typeof d.maxMembers === 'number' ? d.maxMembers : 0,
+    active: Boolean(d.active),
+    currentMemberCount,
+  };
+}
+
+export async function saveOwnerInviteConfig(params: {
+  workspaceId: string;
+  workspaceName: string;
+  ownerId: string;
+  existing?: WorkspaceInviteConfig | null;
+  approvalMode: TeamApprovalMode;
+  expiryPreset: InviteExpiryPreset;
+  maxMembers: number;
+  active: boolean;
+  regenerateCode?: boolean;
+}): Promise<WorkspaceInviteConfig> {
+  let activeCode = params.existing?.activeCode || '';
+  let activeCodeHash = params.existing?.activeCodeHash || '';
+
+  if (params.regenerateCode || !activeCode || !activeCodeHash) {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+    if (idToken) {
+      const resp = await fetch('/api/teams/invite', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ workspaceId: params.workspaceId }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        inviteCode?: string;
+        codeHash?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.inviteCode || !data.codeHash) {
+        throw new Error(data.error || 'Gagal membuat kode undangan tim.');
+      }
+      activeCode = data.inviteCode;
+      activeCodeHash = data.codeHash;
+    } else {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const pick = (len: number) => {
+        const bytes = new Uint8Array(len);
+        crypto.getRandomValues(bytes);
+        return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+      };
+      activeCode = `MSG-${pick(4)}-${pick(4)}`;
+      activeCodeHash = await hashTeamInviteCodeClient(activeCode);
+    }
+  }
+
+  const trimmedWsName = params.workspaceName.trim().slice(0, 100);
+  const cleanWorkspaceName =
+    trimmedWsName.length >= 2 ? trimmedWsName : 'Mighty Share Workspace';
+
+  const nowMs = Date.now();
+  const expiresAtMs =
+    params.expiryPreset === '7d'
+      ? Math.round(nowMs + 7 * 86400000)
+      : params.expiryPreset === '30d'
+      ? Math.round(nowMs + 30 * 86400000)
+      : null;
+  const expiresAt = expiresAtMs ? new Date(expiresAtMs).toISOString() : null;
+  const cleanMaxMembers = Math.max(0, Math.min(500, Math.round(params.maxMembers || 0)));
+  let preservedCount = params.regenerateCode
+    ? 0
+    : Math.max(0, Math.min(1000, Math.round(params.existing?.currentMemberCount || 0)));
+
+  const oldHash = params.existing?.activeCodeHash;
+  if (oldHash && oldHash !== activeCodeHash) {
+    try {
+      await deleteDoc(doc(db, 'workspaceInvites', oldHash));
+    } catch {
+      // ignore if already removed
+    }
+  }
+
+  const inviteDocRef = doc(db, 'workspaceInvites', activeCodeHash);
+  const existingInviteSnap = !params.regenerateCode
+    ? await getDoc(inviteDocRef).catch(() => null)
+    : null;
+
+  if (existingInviteSnap && existingInviteSnap.exists()) {
+    const existingData = existingInviteSnap.data() as { currentMemberCount?: unknown };
+    if (
+      typeof existingData.currentMemberCount === 'number' &&
+      Number.isFinite(existingData.currentMemberCount)
+    ) {
+      preservedCount = Math.max(0, Math.min(1000, Math.round(existingData.currentMemberCount)));
+    }
+    await updateDoc(inviteDocRef, {
+      workspaceName: cleanWorkspaceName,
+      approvalMode: params.approvalMode,
+      active: params.active,
+      expiresAt,
+      expiresAtMs,
+      maxMembers: cleanMaxMembers,
+      currentMemberCount: preservedCount,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(inviteDocRef, {
+      codeHash: activeCodeHash,
+      workspaceId: params.workspaceId,
+      workspaceName: cleanWorkspaceName,
+      ownerId: params.ownerId,
+      approvalMode: params.approvalMode,
+      active: params.active,
+      expiresAt,
+      expiresAtMs,
+      maxMembers: cleanMaxMembers,
+      currentMemberCount: preservedCount,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await setDoc(doc(db, 'workspaces', params.workspaceId, 'ownerConfig', 'invite'), {
+    workspaceId: params.workspaceId,
+    ownerId: params.ownerId,
+    activeCode,
+    activeCodeHash,
+    approvalMode: params.approvalMode,
+    expiryPreset: params.expiryPreset,
+    expiresAt,
+    expiresAtMs,
+    maxMembers: cleanMaxMembers,
+    active: params.active,
+    updatedAt: serverTimestamp(),
+  });
+
+  return {
+    workspaceId: params.workspaceId,
+    activeCode,
+    activeCodeHash,
+    approvalMode: params.approvalMode,
+    expiryPreset: params.expiryPreset,
+    expiresAt,
+    expiresAtMs,
+    maxMembers: cleanMaxMembers,
+    active: params.active,
+    currentMemberCount: preservedCount,
+  };
+}
+
+export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+  const snap = await getDocs(
+    query(collection(db, 'workspaces', workspaceId, 'members'), limit(200))
+  );
+  const members: WorkspaceMember[] = snap.docs.map((d) => {
+    const data = d.data() as Record<string, unknown>;
+    return {
+      uid: String(data.uid || d.id),
+      workspaceId,
+      name: String(data.name || 'Anggota'),
+      email: String(data.email || ''),
+      role: data.role === 'owner' || data.role === 'viewer' ? data.role : 'editor',
+      status: data.status === 'pending' ? 'pending' : 'active',
+      joinedAt: timestampToIso(data.joinedAt),
+      updatedAt: timestampToIso(data.updatedAt),
+    };
+  });
+
+  const rank: Record<WorkspaceRole, number> = { owner: 0, editor: 1, viewer: 2 };
+  return members.sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+    if (rank[a.role] !== rank[b.role]) return rank[a.role] - rank[b.role];
+    return a.joinedAt.localeCompare(b.joinedAt);
+  });
+}
+
+export async function updateWorkspaceMemberRoleOrStatus(
+  workspaceId: string,
+  memberUid: string,
+  patch: { role?: 'editor' | 'viewer'; status?: 'active' | 'pending' }
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.role) payload.role = patch.role;
+  if (patch.status) payload.status = patch.status;
+  await updateDoc(doc(db, 'workspaces', workspaceId, 'members', memberUid), payload);
+}
+
+export async function removeOrLeaveWorkspaceMember(
+  workspaceId: string,
+  memberUid: string,
+  isSelfLeaving = false
+): Promise<void> {
+  await deleteDoc(doc(db, 'workspaces', workspaceId, 'members', memberUid));
+  if (isSelfLeaving) {
+    await updateDoc(doc(db, 'users', memberUid), {
+      workspaceId: null,
+      role: null,
+      onboardingCompleted: false,
+      updatedAt: serverTimestamp(),
+    });
   }
 }

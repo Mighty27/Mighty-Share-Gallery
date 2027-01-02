@@ -18,6 +18,7 @@ interface TrashViewProps {
   trashedMedia: MediaItem[];
   allFolders: Folder[];
   retentionDays: number;
+  readOnly?: boolean;
   onRestoreFolder: (folder: Folder) => Promise<void> | void;
   onRestoreMedia: (media: MediaItem) => Promise<void> | void;
   onRestoreAll: () => Promise<void> | void;
@@ -31,6 +32,7 @@ export function TrashView({
   trashedMedia,
   allFolders,
   retentionDays,
+  readOnly = false,
   onRestoreFolder,
   onRestoreMedia,
   onRestoreAll,
@@ -147,7 +149,7 @@ export function TrashView({
           ))}
         </div>
 
-        {totalCount > 0 && (
+        {!readOnly && totalCount > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -219,6 +221,7 @@ export function TrashView({
                                 photoId={row.media.id}
                                 telegramFileId={row.media.telegramFileId}
                                 thumbTelegramFileId={row.media.thumbTelegramFileId}
+                                readSeal={row.media.readSeal}
                                 assetUrl={
                                   row.media.thumbnailUrl && !row.media.thumbnailUrl.startsWith('/api/')
                                     ? row.media.thumbnailUrl
@@ -275,7 +278,11 @@ export function TrashView({
                       </td>
 
                       <td className="py-3.5 pl-3 pr-5 sm:pr-6 text-right whitespace-nowrap">
-                        {isConfirming ? (
+                        {readOnly ? (
+                          <span className="text-[11px] text-[#6B7280] dark:text-[#71717A]">
+                            Hanya baca
+                          </span>
+                        ) : isConfirming ? (
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"

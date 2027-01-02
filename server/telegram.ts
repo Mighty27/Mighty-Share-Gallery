@@ -17,14 +17,23 @@ function cleanEnvValue(raw: string | undefined): string {
   return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
 }
 
-function getTelegramCredentials(): { botToken: string; chatId: string; missingReason: string | null } {
-  const botToken = cleanEnvValue(
+export interface TelegramCredentialsOverride {
+  botToken?: string;
+  chatId?: string;
+}
+
+function getTelegramCredentials(
+  override?: TelegramCredentialsOverride
+): { botToken: string; chatId: string; missingReason: string | null } {
+  const overrideToken = override?.botToken?.trim();
+  const overrideChat = override?.chatId?.trim();
+  const botToken = overrideToken || cleanEnvValue(
     process.env.TELEGRAM_BOT_TOKEN ||
       process.env.TELEGRAM_TOKEN ||
       process.env.BOT_TOKEN ||
       process.env.VITE_TELEGRAM_BOT_TOKEN
   );
-  const chatId = cleanEnvValue(
+  const chatId = overrideChat || cleanEnvValue(
     process.env.TELEGRAM_CHAT_ID ||
       process.env.TELEGRAM_CHANNEL_ID ||
       process.env.TELEGRAM_GROUP_ID ||
@@ -55,8 +64,8 @@ function getTelegramCredentials(): { botToken: string; chatId: string; missingRe
   return { botToken, chatId, missingReason: null };
 }
 
-export function isTelegramConfigured(): boolean {
-  const creds = getTelegramCredentials();
+export function isTelegramConfigured(override?: TelegramCredentialsOverride): boolean {
+  const creds = getTelegramCredentials(override);
   return Boolean(creds.botToken && creds.chatId);
 }
 
@@ -117,7 +126,8 @@ export async function storeConvertedPhoto(
   previewBuffer: Buffer,
   outputFilename: string,
   caption: string,
-  thumbBuffer?: Buffer
+  thumbBuffer?: Buffer,
+  override?: TelegramCredentialsOverride
 ): Promise<StoredMediaResult> {
   const safeId = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   const previewRel = path.join('storage', 'previews', `${safeId}.jpg`);
@@ -127,7 +137,7 @@ export async function storeConvertedPhoto(
   }
   fs.writeFileSync(previewAbs, previewBuffer);
 
-  const tgCreds = getTelegramCredentials();
+  const tgCreds = getTelegramCredentials(override);
   if (tgCreds.botToken && tgCreds.chatId) {
     const botToken = tgCreds.botToken;
     const chatId = tgCreds.chatId;
@@ -269,8 +279,11 @@ function pruneDiskCache(): void {
   }
 }
 
-export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
-  const { botToken } = getTelegramCredentials();
+export async function fetchFromTelegram(
+  fileId: string,
+  override?: TelegramCredentialsOverride
+): Promise<Buffer> {
+  const { botToken } = getTelegramCredentials(override);
   if (!botToken) {
     throw new Error('TELEGRAM_BOT_TOKEN belum dikonfigurasi pada server.');
   }
@@ -316,7 +329,10 @@ export async function fetchFromTelegram(fileId: string): Promise<Buffer> {
   return buf;
 }
 
-export async function fetchTelegramThumbnail(fileId: string): Promise<Buffer> {
+export async function fetchTelegramThumbnail(
+  fileId: string,
+  override?: TelegramCredentialsOverride
+): Promise<Buffer> {
   const cacheKey = crypto.createHash('sha256').update(fileId).digest('hex').slice(0, 24);
   const thumbRel = path.join('storage', 'cache', `thumb_${cacheKey}.jpg`);
   const thumbAbs = resolveSafeStoragePath(thumbRel);
@@ -324,7 +340,7 @@ export async function fetchTelegramThumbnail(fileId: string): Promise<Buffer> {
     return fs.readFileSync(thumbAbs);
   }
 
-  const fullBuf = await fetchFromTelegram(fileId);
+  const fullBuf = await fetchFromTelegram(fileId, override);
   const thumbBuf = await resizeToThumbnailBuffer(fullBuf, 360);
 
   if (thumbAbs) {
@@ -338,12 +354,12 @@ export async function fetchTelegramThumbnail(fileId: string): Promise<Buffer> {
   return thumbBuf;
 }
 
-export async function getTelegramBotStatus(): Promise<{
+export async function getTelegramBotStatus(override?: TelegramCredentialsOverride): Promise<{
   configured: boolean;
   botUsername: string | null;
   error: string | null;
 }> {
-  const creds = getTelegramCredentials();
+  const creds = getTelegramCredentials(override);
   if (creds.missingReason) {
     return { configured: false, botUsername: null, error: creds.missingReason };
   }

@@ -7,24 +7,47 @@ import {
   RefreshCw,
   Save,
   Send,
+  Shield,
   XCircle,
 } from 'lucide-react';
 import { checkFirestoreHealth, firebaseProjectInfo } from '../firebase';
-import type { AuthStatus, WorkspaceSettings } from '../types';
+import type {
+  AuthStatus,
+  WorkspaceBotRuntime,
+  WorkspaceRole,
+  WorkspaceSettings,
+} from '../types';
 
 interface SettingsViewProps {
   settings: WorkspaceSettings;
   telegramStatus: AuthStatus['telegram'];
   serverRuntime?: 'node' | 'netlify' | 'vercel';
+  userRole?: WorkspaceRole;
+  botRuntime?: WorkspaceBotRuntime | null;
   onSaveSettings: (next: WorkspaceSettings) => void;
+}
+
+function getRoleLabel(role: WorkspaceRole): string {
+  switch (role) {
+    case 'owner':
+      return 'Ketua Tim';
+    case 'editor':
+      return 'Editor';
+    default:
+      return 'Peninjau';
+  }
 }
 
 export function SettingsView({
   settings,
   telegramStatus,
   serverRuntime,
+  userRole = 'owner',
+  botRuntime,
   onSaveSettings,
 }: SettingsViewProps) {
+  const isOwner = userRole === 'owner';
+
   const [draft, setDraft] = useState<WorkspaceSettings>(settings);
   const [savedFlag, setSavedFlag] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -41,6 +64,7 @@ export function SettingsView({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!isOwner) return;
     onSaveSettings({
       ...draft,
       workspaceName: draft.workspaceName.trim() || 'Mighty Share Workspace',
@@ -86,9 +110,27 @@ export function SettingsView({
     }
   };
 
+  const effectiveBotConfigured = Boolean(botRuntime?.configured || (tgLive.configured && !tgLive.error));
+  const effectiveBotLabel = botRuntime?.configured
+    ? `@${botRuntime.botUsername}${botRuntime.destinationLabel ? ` · ${botRuntime.destinationLabel}` : ''}`
+    : tgLive.configured && !tgLive.error
+    ? tgLive.botUsername
+      ? `@${tgLive.botUsername}`
+      : 'Aktif (Default Server)'
+    : tgLive.error || 'Belum Dikonfigurasi';
+
   return (
     <div className="max-w-3xl space-y-6">
       <form onSubmit={handleSubmit} className="space-y-6">
+        {!isOwner && (
+          <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
+            <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Anda masuk sebagai <strong>{getRoleLabel(userRole)}</strong>. Pengaturan workspace dikelola oleh Ketua Tim.
+            </span>
+          </div>
+        )}
+
         {/* Workspace Profile */}
         <section className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 space-y-4">
           <div>
@@ -111,11 +153,12 @@ export function SettingsView({
               <input
                 id="setting-workspace-name"
                 type="text"
+                disabled={!isOwner}
                 value={draft.workspaceName}
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, workspaceName: e.target.value }))
                 }
-                className="w-full px-3.5 py-2 text-sm rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                className="w-full px-3.5 py-2 text-sm rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] disabled:opacity-60"
               />
             </div>
 
@@ -129,12 +172,13 @@ export function SettingsView({
               <input
                 id="setting-share-domain"
                 type="text"
+                disabled={!isOwner}
                 value={draft.shareDomain}
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, shareDomain: e.target.value }))
                 }
                 placeholder="galeri.studionusa.id"
-                className="w-full px-3.5 py-2 text-sm font-mono rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                className="w-full px-3.5 py-2 text-sm font-mono rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] disabled:opacity-60"
               />
             </div>
           </div>
@@ -163,6 +207,7 @@ export function SettingsView({
               </div>
               <input
                 type="checkbox"
+                disabled={!isOwner}
                 checked={draft.allowOriginalDownload}
                 onChange={(e) =>
                   setDraft((prev) => ({
@@ -170,7 +215,7 @@ export function SettingsView({
                     allowOriginalDownload: e.target.checked,
                   }))
                 }
-                className="w-4 h-4 accent-[#4F46E5] rounded"
+                className="w-4 h-4 accent-[#4F46E5] rounded disabled:opacity-60"
               />
             </label>
 
@@ -185,6 +230,7 @@ export function SettingsView({
               </div>
               <input
                 type="checkbox"
+                disabled={!isOwner}
                 checked={draft.autoWatermark}
                 onChange={(e) =>
                   setDraft((prev) => ({
@@ -192,7 +238,7 @@ export function SettingsView({
                     autoWatermark: e.target.checked,
                   }))
                 }
-                className="w-4 h-4 accent-[#4F46E5] rounded"
+                className="w-4 h-4 accent-[#4F46E5] rounded disabled:opacity-60"
               />
             </label>
 
@@ -207,6 +253,7 @@ export function SettingsView({
               </div>
               <input
                 type="checkbox"
+                disabled={!isOwner}
                 checked={draft.allowClientProofing ?? true}
                 onChange={(e) =>
                   setDraft((prev) => ({
@@ -214,7 +261,7 @@ export function SettingsView({
                     allowClientProofing: e.target.checked,
                   }))
                 }
-                className="w-4 h-4 accent-[#4F46E5] rounded"
+                className="w-4 h-4 accent-[#4F46E5] rounded disabled:opacity-60"
               />
             </label>
           </div>
@@ -229,6 +276,7 @@ export function SettingsView({
               </label>
               <select
                 id="setting-expiry-days"
+                disabled={!isOwner}
                 value={draft.defaultExpiryDays}
                 onChange={(e) =>
                   setDraft((prev) => ({
@@ -236,7 +284,7 @@ export function SettingsView({
                     defaultExpiryDays: Number(e.target.value) as 0 | 7 | 30,
                   }))
                 }
-                className="w-full px-3.5 py-2 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                className="w-full px-3.5 py-2 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] disabled:opacity-60"
               >
                 <option value={0}>Tanpa batas kedaluwarsa</option>
                 <option value={7}>7 Hari setelah dibuat</option>
@@ -253,6 +301,7 @@ export function SettingsView({
               </label>
               <select
                 id="setting-retention-days"
+                disabled={!isOwner}
                 value={draft.trashRetentionDays}
                 onChange={(e) =>
                   setDraft((prev) => ({
@@ -260,7 +309,7 @@ export function SettingsView({
                     trashRetentionDays: Number(e.target.value) as 7 | 14 | 30 | 60,
                   }))
                 }
-                className="w-full px-3.5 py-2 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5]"
+                className="w-full px-3.5 py-2 text-xs rounded-lg bg-[#F8F9FA] dark:bg-[#0A0A0B] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] focus:outline-none focus:border-[#4F46E5] disabled:opacity-60"
               >
                 <option value={7}>7 Hari (Hemat Kuota)</option>
                 <option value={14}>14 Hari</option>
@@ -271,15 +320,21 @@ export function SettingsView({
           </div>
         </section>
 
-        <div className="flex items-center justify-end gap-3">
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity cursor-pointer"
-          >
-            {savedFlag ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Save className="w-3.5 h-3.5" />}
-            <span>{savedFlag ? 'Pengaturan Tersimpan' : 'Simpan Pengaturan'}</span>
-          </button>
-        </div>
+        {isOwner && (
+          <div className="flex items-center justify-end gap-3">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              {savedFlag ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>{savedFlag ? 'Pengaturan Tersimpan' : 'Simpan Pengaturan'}</span>
+            </button>
+          </div>
+        )}
       </form>
 
       {/* System Diagnostics Panel */}
@@ -324,16 +379,16 @@ export function SettingsView({
               <Send className="w-3 h-3" />
               <span>Bot Telegram</span>
             </p>
-            <p className="font-medium inline-flex items-center gap-1.5 text-[#111827] dark:text-[#F4F4F5]">
-              {tgLive.configured && !tgLive.error ? (
+            <p className="font-medium inline-flex items-center gap-1.5 text-[#111827] dark:text-[#F4F4F5] truncate max-w-full">
+              {effectiveBotConfigured ? (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>{tgLive.botUsername ? `@${tgLive.botUsername}` : 'Aktif'}</span>
+                  <span className="truncate">{effectiveBotLabel}</span>
                 </>
               ) : (
                 <>
                   <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                  <span>{tgLive.error || 'Belum Dikonfigurasi'}</span>
+                  <span className="truncate">{effectiveBotLabel}</span>
                 </>
               )}
             </p>

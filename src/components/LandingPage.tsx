@@ -2,25 +2,26 @@ import { useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
-  BarChart3,
+  Bot,
   Camera,
   Check,
   Download,
   FileImage,
-  FolderLock,
   Grid2x2,
   Heart,
-  Link2,
+  KeyRound,
   Moon,
   QrCode,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type { ThemeMode } from '../services/workspaceService';
 
-type ModuleShowcaseId = 'delivery' | 'raw' | 'analytics' | 'trash';
+type ModuleShowcaseId = 'delivery' | 'team' | 'raw' | 'analytics' | 'bot';
 
 interface LandingPageProps {
   theme: ThemeMode;
@@ -43,14 +44,14 @@ const MODULE_PREVIEWS: {
 }[] = [
   {
     id: 'delivery',
-    tabLabel: 'Galeri & Tautan Klien',
-    heading: 'Pengiriman galeri klien dengan tampilan 4×4 Grid, Full Grid, dan List',
+    tabLabel: 'Galeri & Proofing',
+    heading: 'Pengiriman galeri klien dengan tampilan 4×4 Grid, Full Grid, List & Proofing',
     summary:
-      'Setiap folder memiliki tautan berbagi khusus (/f/:slug) dan QR Code yang bisa dipindai langsung dari ponsel. Klien dapat mengunduh foto satuan, memilih banyak foto sekaligus untuk diunduh langsung atau dikemas menjadi arsip ZIP, serta mengirim daftar pilihan favorit (Client Proofing) beserta catatan revisi.',
+      'Setiap folder memiliki tautan berbagi (/f/:slug) dan QR Code instan yang langsung terbuka di browser klien tanpa login. Klien dapat menekan lama untuk memilih banyak foto, mengunduh langsung atau via arsip ZIP, serta mengirim pilihan foto favorit beserta catatan revisi.',
     bullets: [
-      'Tiga tingkat kontrol akses: Publik, Terproteksi Kata Sandi (PIN), dan Privat',
-      'Pengaturan masa aktif tautan otomatis (kedaluwarsa terjadwal)',
-      'Lightbox resolusi penuh dengan informasi EXIF kamera lengkap',
+      'Tiga tingkat akses folder: Publik, Terproteksi Kata Sandi (PIN SHA-256), dan Privat',
+      'Sampul folder dapat dipilih langsung dari foto mana pun dan jadwal kedaluwarsa otomatis',
+      'Lightbox resolusi penuh dengan metadata kamera EXIF lengkap dan kontrol unduhan/watermark',
     ],
     image: '/src/assets/images/gallery_brutalist_light_1797514961243.jpg',
     imageAlt: 'Contoh tampilan foto arsitektur dalam galeri Mighty Share',
@@ -58,15 +59,31 @@ const MODULE_PREVIEWS: {
     captionMeta: 'FUJIFILM GFX 100 II · 30 mm · f/11 · ISO 100',
   },
   {
+    id: 'team',
+    tabLabel: 'Manajemen Tim',
+    heading: 'Halaman Manajemen Tim terpisah untuk kolaborasi studio dan migrasi folder',
+    summary:
+      'Undang fotografer, editor, maupun klien peninjau ke dalam satu workspace studio melalui Kode Undangan Tim (MSG-XXXX-XXXX) atau tautan gabung langsung. Ketua Tim dapat mengatur batas anggota, masa berlaku kode, mode persetujuan otomatis atau manual, serta peran tiap kolaborator.',
+    bullets: [
+      'Tiga peran terstruktur: Ketua Tim (penuh), Editor (kelola folder & media), dan Peninjau (lihat saja)',
+      'Gabung atau pindah ke tim lain dengan memindahkan seluruh folder yang pernah diunggah secara otomatis',
+      'Foto pada folder pindahan tetap terbaca aman melalui kunci baca workspace asal',
+    ],
+    image: '/src/assets/images/team_studio_collaboration_1798883985062.jpg',
+    imageAlt: 'Dua fotografer studio meninjau hasil foto bersama di monitor kalibrasi',
+    captionTitle: 'Kolaborasi Tim Studio Terpusat',
+    captionMeta: 'Ketua Tim · Editor · Peninjau · Kode Undangan MSG-XXXX-XXXX',
+  },
+  {
     id: 'raw',
     tabLabel: 'Konverter RAW + EXIF',
-    heading: 'Unggah hingga 100 berkas sekaligus dengan konversi RAW ke JPG otomatis',
+    heading: 'Unggah batch hingga 100 berkas dengan konversi RAW ke JPG otomatis',
     summary:
-      'Tidak perlu mengonversi file mentah secara manual sebelum dikirim ke klien. Sistem membaca file DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, hingga HEIC langsung di browser, mengubahnya menjadi JPG kualitas 100% (4:4:4) tanpa merusak metadata EXIF kamera maupun orientasi foto.',
+      'Baca berkas mentah kamera seperti DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, hingga HEIC langsung di browser. Sistem mengubahnya menjadi JPG kualitas 100% (4:4:4) tanpa merusak metadata EXIF dan orientasi, sekaligus membuat thumbnail 320px ringan agar galeri tetap cepat.',
     bullets: [
-      'Mempertahankan merek kamera, lensa, focal length, aperture, shutter speed, dan ISO',
-      'Tersedia modul Konverter RAW mandiri untuk konversi cepat tanpa harus mengunggah',
-      'Membuat thumbnail ringan otomatis agar galeri klien terbuka hemat kuota data',
+      'Mempertahankan merek kamera, lensa, focal length, aperture, shutter speed, ISO, dan koordinat GPS',
+      'Modul Konverter RAW mandiri untuk konversi cepat di tempat tanpa perlu mengunggah',
+      'Pengunduhan berkas klien otomatis menyematkan kembali data EXIF JPEG asli',
     ],
     image: '/src/assets/images/gallery_street_monochrome_1797514960763.jpg',
     imageAlt: 'Contoh potret monokrom hasil konversi RAW dengan detail tajam',
@@ -75,35 +92,35 @@ const MODULE_PREVIEWS: {
   },
   {
     id: 'analytics',
-    tabLabel: 'Analitik & Proofing',
-    heading: 'Pantau kunjungan, unduhan, dan pilihan favorit klien secara terpusat',
+    tabLabel: 'Analitik, Sampah & Pengaturan',
+    heading: 'Pantau performa tautan, pulihkan data di Sampah, dan kelola kebijakan workspace',
     summary:
-      'Ketahui folder mana yang paling sering dibuka klien, berapa persen pengunjung yang mengunduh foto resolusi asli, dan rekap foto favorit yang dikirim melalui fitur Client Proofing dalam satu dasbor terstruktur.',
+      'Amati tren kunjungan dan unduhan per folder dalam rentang 7 Hari, 30 Hari, hingga 12 Bulan beserta rekap kiriman Client Proofing. Item yang dihapus masuk ke Sampah terlebih dahulu dengan masa retensi 7–60 hari, sementara Pengaturan Workspace menyinkronkan kebijakan berbagi ke seluruh tim.',
     bullets: [
-      'Grafik tren Kunjungan & Unduhan dengan rentang 7 Hari, 30 Hari, dan 12 Bulan',
-      'Perbandingan performa antar folder aktif dan log tautan sekali salin',
-      'Riwayat aktivitas real-time: kunjungan baru, unggahan, dan unduhan resolusi penuh',
+      'Pengaturan tersinkron cloud: Domain berbagi kustom, izin unduhan asli, watermark pratinjau, & proofing',
+      'Diagnostik koneksi langsung untuk memeriksa latensi Cloud Firestore dan status Bot Telegram',
+      'Pemulihan item di Sampah satu klik atau pembersihan otomatis sesuai retensi yang dipilih',
     ],
     image: '/src/assets/images/gallery_coastal_horizon_1797514961084.jpg',
     imageAlt: 'Contoh foto lanskap pesisir dengan data analitik dan kurasi',
-    captionTitle: 'Ekspedisi Kaldera Bromo',
-    captionMeta: '1.842 kunjungan · 694 unduhan · Rasio konversi 37,7%',
+    captionTitle: 'Ekspedisi Kaldera & Retensi Terjadwal',
+    captionMeta: 'Analitik 7H–12B · Client Proofing · Retensi Sampah 7–60 Hari',
   },
   {
-    id: 'trash',
-    tabLabel: 'Sampah & Pemulihan',
-    heading: 'Penghapusan aman dengan masa retensi sebelum terhapus permanen',
+    id: 'bot',
+    tabLabel: 'Bot Telegram Pribadi',
+    heading: 'Setup Bot Database Telegram Pribadi 4 langkah tanpa token plaintext di browser',
     summary:
-      'Menghapus folder atau foto secara tidak sengaja tidak lagi berisiko kehilangan data. Semua item yang dihapus masuk ke Sampah terlebih dahulu dan tidak dihitung ke dalam metrik aktif selama masa retensi yang dapat Anda atur sendiri (7, 14, 30, atau 60 hari).',
+      'Setiap workspace studio menyiapkan Bot Database Telegram pribadinya sendiri saat onboarding—mulai dari saran username bot ringkas, pairing QR Code @BotFather atau input token terenkripsi server, hingga memilih arsip ke Obrolan Pribadi maupun Grup/Channel khusus tim.',
     bullets: [
-      'Pulihkan file atau folder ke posisi semula dengan satu klik',
-      'Penghitung sisa hari retensi otomatis sebelum pembersihan permanen',
-      'Opsi Hapus Permanen atau Kosongkan Sampah dengan konfirmasi pengaman in-page',
+      'Tanpa bergantung pada bot default publik—arsip media sepenuhnya berada di bot dan ruang Telegram Anda',
+      'Kredensial bot disegel di server (uploadSeal & readSeal) dan tidak pernah disimpan terbuka di browser',
+      'Foto tersimpan dalam resolusi asli tanpa kompresi ulang seperti halnya media sosial biasa',
     ],
     image: '/src/assets/images/hero_bromo_dawn_1797514958027.jpg',
-    imageAlt: 'Contoh arsip fotografi lanskap yang dikelola dalam workspace',
-    captionTitle: 'Retensi Sampah Terjadwal',
-    captionMeta: 'Opsi retensi 7 · 14 · 30 · 60 Hari',
+    imageAlt: 'Dokumentasi fajar Kaldera Bromo dalam arsip Bot Telegram pribadi',
+    captionTitle: 'Arsip Media Bot Telegram Studio',
+    captionMeta: 'Obrolan Pribadi atau Channel · Resolusi Asli · Sealed Server Relay',
   },
 ];
 
@@ -116,6 +133,7 @@ export function LandingPage({
 }: LandingPageProps) {
   const [activeShowcase, setActiveShowcase] = useState<ModuleShowcaseId>('delivery');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [moduleImgFailed, setModuleImgFailed] = useState<Record<string, boolean>>({});
 
   const selectedModule =
     MODULE_PREVIEWS.find((m) => m.id === activeShowcase) || MODULE_PREVIEWS[0];
@@ -143,7 +161,7 @@ export function LandingPage({
               href="#fitur"
               className="hover:text-[#111827] dark:hover:text-[#F4F4F5] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Fitur Utama
+              Fitur
             </a>
             <a
               href="#cara-kerja"
@@ -155,7 +173,7 @@ export function LandingPage({
               href="#modul"
               className="hover:text-[#111827] dark:hover:text-[#F4F4F5] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Fungsi Modul
+              Modul
             </a>
             <a
               href="#keamanan"
@@ -184,18 +202,20 @@ export function LandingPage({
             {/* Left Copy Column */}
             <div className="lg:col-span-6 flex flex-col justify-between gap-8 py-2">
               <div className="space-y-5">
-                <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
-                  <span>Ruang Kerja Galeri Foto</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
+                  <span>Workspace Fotografi</span>
                   <span aria-hidden="true">·</span>
-                  <span>Konversi RAW &amp; Pengiriman Klien</span>
+                  <span>Bot Telegram Pribadi</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Manajemen Tim &amp; RAW</span>
                 </div>
 
                 <h1 className="text-[clamp(2.15rem,4vw,3.35rem)] font-semibold tracking-tight leading-[1.1] text-[#111827] dark:text-[#F4F4F5] [text-wrap:balance]">
-                  Kelola arsip foto, konversi RAW, dan kirim galeri klien dari satu tempat.
+                  Kelola arsip foto tim, Bot Telegram pribadi, dan galeri klien dari satu tempat.
                 </h1>
 
                 <p className="text-[15px] text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed max-w-xl">
-                  Mighty Share Gallery membantu fotografer dan tim kreatif mengorganisasi folder foto, menjaga metadata EXIF tetap utuh saat konversi RAW ke JPG, membagikan tautan berproteksi kata sandi atau QR Code, serta memantau statistik unduhan dan pilihan favorit klien secara langsung.
+                  Mighty Share menyatukan setup Bot Database Telegram pribadi, manajemen tim studio berbasis peran dengan kode undangan, konversi RAW ke JPG ber-EXIF utuh, serta pengiriman tautan galeri berproteksi PIN, QR Code, dan Client Proofing dalam satu workspace terstruktur.
                 </p>
 
                 <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -212,7 +232,7 @@ export function LandingPage({
                     href="#fitur"
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium rounded-lg bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <span>Pelajari Fitur</span>
+                    <span>Lihat Konfigurasi</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </a>
                 </div>
@@ -220,7 +240,7 @@ export function LandingPage({
 
               <div className="flex items-center justify-between gap-4 pt-5 border-t border-[#E6E8EC] dark:border-[#232329]">
                 <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-                  Tautan galeri publik tetap dapat dibuka klien tanpa harus membuat akun.
+                  Mendukung login Email/Google, tautan undangan tim <span className="font-mono">/?join=</span>, serta galeri publik tanpa akun klien.
                 </p>
                 <button
                   type="button"
@@ -249,7 +269,7 @@ export function LandingPage({
                 {!heroImgFailed ? (
                   <img
                     src="/src/assets/images/hero_bromo_dawn_1797514958027.jpg"
-                    alt="Dokumentasi fajar di Kaldera Bromo yang dikelola melalui Mighty Share Gallery"
+                    alt="Dokumentasi fajar di Kaldera Bromo yang dikelola melalui Mighty Share Workspace"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImgFailed(true)}
                     className="w-full h-full object-cover aspect-[16/10] lg:aspect-auto"
@@ -266,7 +286,9 @@ export function LandingPage({
                     <p className="text-xs text-zinc-300 font-mono tabular-nums">
                       L1040821.DNG · Leica M11 · 35 mm · f/8.0 · ISO 64
                     </p>
-                    <p className="text-sm font-semibold">Arsip Resolusi Penuh dengan EXIF Utuh</p>
+                    <p className="text-sm font-semibold">
+                      Arsip Resolusi Penuh di Bot Telegram Pribadi dengan EXIF Utuh
+                    </p>
                   </div>
                 </div>
               </div>
@@ -277,26 +299,26 @@ export function LandingPage({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-8">
             <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-5 space-y-1">
               <p className="text-xl font-semibold tracking-tight tabular-nums text-[#111827] dark:text-[#F4F4F5]">
-                100 File
+                Bot Pribadi
               </p>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-                Maksimal unggahan batch per sesi lengkap dengan progress per berkas
+                Setup 4 langkah terenkripsi via @BotFather QR &amp; target Obrolan Pribadi atau Channel
               </p>
             </div>
             <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-5 space-y-1">
               <p className="text-xl font-semibold tracking-tight tabular-nums text-[#4F46E5] dark:text-[#6366F1]">
-                JPG 100% + EXIF
+                3 Peran Tim
               </p>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-                Konversi otomatis kamera RAW (DNG, CR3, NEF, ARW, RAF) tanpa kehilangan data lensa
+                Ketua Tim, Editor, dan Peninjau dengan kode undangan MSG &amp; migrasi folder otomatis
               </p>
             </div>
             <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-5 space-y-1">
               <p className="text-xl font-semibold tracking-tight tabular-nums text-[#111827] dark:text-[#F4F4F5]">
-                3 Level Akses
+                100 File + RAW
               </p>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-                Folder Publik, Terproteksi Kata Sandi (PIN), atau Privat untuk kurasi internal
+                Unggah batch dan konversi DNG, CR3, NEF, ARW, RAF ke JPG 100% dengan EXIF terjaga
               </p>
             </div>
             <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-5 space-y-1">
@@ -304,139 +326,144 @@ export function LandingPage({
                 7–60 Hari
               </p>
               <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
-                Masa retensi Sampah (Soft Delete) sebelum folder atau foto dihapus permanen
+                Retensi Sampah terjadwal plus auto-logout sesi 30 menit dan kontrol akses 3 tingkat
               </p>
             </div>
           </div>
         </section>
 
-        {/* Section 2: Fitur & Fungsi Utama (Asymmetric Bento Grid) */}
+        {/* Section 2: Fitur & Konfigurasi Utama (Asymmetric Bento Grid) */}
         <section
           id="fitur"
           className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 border-t border-[#E6E8EC] dark:border-[#232329] space-y-8"
         >
           <div className="max-w-2xl space-y-2">
             <p className="text-xs font-medium text-[#4F46E5] dark:text-[#6366F1]">
-              Fitur &amp; Fungsi Utama
+              Fitur &amp; Konfigurasi Terbaru
             </p>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5] [text-wrap:balance]">
-              Seluruh alur distribusi foto dari meja editing hingga klien akhir.
+              Infrastruktur studio dari setup bot pribadi hingga pengiriman galeri tim.
             </h2>
             <p className="text-sm text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-              Dirancang khusus untuk kebutuhan produksi foto nyata—mulai dari konversi file kamera berukuran besar hingga pengunduhan banyak foto oleh klien di perangkat seluler.
+              Setiap pembaruan dirancang untuk kolaborasi studio foto—mulai dari halaman Manajemen Tim khusus, setup Bot Telegram mandiri, konverter RAW otomatis, hingga pengaturan keamanan workspace yang tersinkron di cloud.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {/* Marquee Card 1 (2 cols) */}
+            {/* Marquee Card 1 (2 cols): Team Management & Folder Migration */}
             <article className="md:col-span-2 bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 flex flex-col justify-between gap-6">
               <div className="space-y-2.5 max-w-xl">
                 <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
-                  <FileImage className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
-                  <span>Unggahan Cerdas &amp; Konversi RAW</span>
+                  <Users className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
+                  <span>Halaman Manajemen Tim Terpisah</span>
                 </div>
                 <h3 className="text-lg font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                  Konverter RAW ke JPG kualitas penuh dengan thumbnail hemat data
+                  Kolaborasi studio dengan kode undangan MSG-XXXX-XXXX dan migrasi folder otomatis
                 </h3>
                 <p className="text-xs text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                  Seret dan lepas hingga 100 berkas foto dari kamera (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, HEIC, AVIF, TIFF). Sistem secara otomatis menghasilkan berkas JPG resolusi penuh bersama metadata EXIF asli sekaligus membuat versi thumbnail ringan sehingga seluruh galeri terbuka cepat tanpa membebani kuota internet klien.
+                  Kelola anggota tim dari halaman khusus Manajemen Tim. Bagikan kode atau tautan undangan dengan masa berlaku (7 hari, 30 hari, atau tanpa batas), pilih persetujuan otomatis maupun manual, tetapkan peran Ketua Tim, Editor, atau Peninjau, serta pindahkan seluruh folder unggahan anggota saat bergabung atau berpindah ke tim baru tanpa memutus foto yang sudah diarsipkan.
                 </p>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 border-t border-[#E6E8EC] dark:border-[#232329] text-xs">
                 <div>
-                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Format Input</p>
-                  <p className="font-mono font-medium mt-0.5">RAW / HEIC / JPG</p>
+                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Format Undangan</p>
+                  <p className="font-mono font-medium mt-0.5">MSG-XXXX-XXXX</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Kualitas Output</p>
-                  <p className="font-mono tabular-nums font-medium mt-0.5">JPG 4:4:4 (100%)</p>
+                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Mode Gabung</p>
+                  <p className="font-medium mt-0.5">Auto-Join / Manual</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Metadata Kamera</p>
-                  <p className="font-medium mt-0.5">EXIF &amp; GPS Terjaga</p>
+                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Batas &amp; Durasi</p>
+                  <p className="font-mono tabular-nums font-medium mt-0.5">5–50 · 7H / 30H / ∞</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Optimalisasi Web</p>
-                  <p className="font-medium mt-0.5">Thumbnail 320px + Cache</p>
+                  <p className="text-[11px] text-[#6B7280] dark:text-[#71717A]">Pindah Tim</p>
+                  <p className="font-medium mt-0.5">Auto-Migrasi Folder</p>
                 </div>
               </div>
             </article>
 
-            {/* Card 2 (1 col) */}
+            {/* Card 2 (1 col): Personal Telegram Bot Setup */}
             <article className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 flex flex-col justify-between gap-4">
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
-                  <Download className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
-                  <span>Pengalaman Klien Seluler</span>
+                  <Bot className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
+                  <span>Setup Bot Telegram Pribadi</span>
                 </div>
                 <h3 className="text-base font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                  Multi-Select Tekan Lama &amp; Unduh Langsung atau ZIP
+                  Wizard 4 langkah untuk bot database milik studio sendiri
                 </h3>
                 <p className="text-xs text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                  Klien dapat memilih tata letak 4×4 Grid, Full Grid, atau List, lalu menahan lama foto untuk mengaktifkan mode seleksi banyak guna mengunduh file langsung tanpa ZIP maupun dikemas ke satu file ZIP.
+                  Buat bot dengan saran username ringkas (<span className="font-mono">ms_*_bot</span>), hubungkan via pairing @BotFather/QR atau token terenkripsi server, lalu pilih tujuan arsip di Obrolan Pribadi maupun Grup/Channel—tanpa bergantung pada bot default server.
                 </p>
               </div>
               <div className="flex items-center gap-3 pt-3 border-t border-[#E6E8EC] dark:border-[#232329] text-[11px] text-[#6B7280] dark:text-[#71717A]">
-                <Grid2x2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Default 4×4 Grid · Tanpa login klien</span>
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>Token disegel server · Nol plaintext di browser</span>
               </div>
             </article>
 
-            {/* Card 3 (1 col) */}
+            {/* Card 3 (1 col): RAW Converter & Batch Upload */}
             <article className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 flex flex-col justify-between gap-4">
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
-                  <FolderLock className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
-                  <span>Kontrol Privasi Folder</span>
+                  <FileImage className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
+                  <span>Konverter RAW + Batch 100</span>
                 </div>
                 <h3 className="text-base font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                  Tautan /f/:slug, Kata Sandi, Kedaluwarsa &amp; QR Code
+                  JPG 4:4:4 kualitas penuh dengan metadata EXIF &amp; GPS terjaga
                 </h3>
                 <p className="text-xs text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                  Setiap folder dilengkapi slug kustom otomatis, opsi perlindungan kata sandi klien, batas tanggal kedaluwarsa, serta modal QR Code siap unduh untuk kartu acara atau pesan singkat.
+                  Unggah hingga 100 berkas DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, atau HEIC sekaligus, maupun konversi cepat di modul Konverter RAW mandiri. Thumbnail 320px otomatis dibuat untuk memuat galeri ringan.
                 </p>
               </div>
               <div className="flex items-center gap-3 pt-3 border-t border-[#E6E8EC] dark:border-[#232329] text-[11px] text-[#6B7280] dark:text-[#71717A]">
-                <QrCode className="w-3.5 h-3.5 shrink-0" />
-                <span>Tautan sekali salin &amp; QR Code instan</span>
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Unduhan klien tetap menyertakan EXIF asli</span>
               </div>
             </article>
 
-            {/* Marquee Card 4 (2 cols) */}
+            {/* Marquee Card 4 (2 cols): Client Gallery, Proofing & Workspace Settings */}
             <article className="md:col-span-2 bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 flex flex-col justify-between gap-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 <div className="space-y-2">
                   <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
                     <Heart className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
-                    <span>Client Proofing</span>
+                    <span>Pengalaman Klien &amp; Proofing</span>
                   </div>
                   <h3 className="text-base font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                    Pilihan Favorit &amp; Catatan Klien
+                    Multi-select ZIP, QR Code &amp; pilihan favorit
                   </h3>
                   <p className="text-xs text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                    Klien menandai foto favorit untuk cetak album atau retouching lalu mengirim daftarnya beserta catatan langsung ke tab Analitik Anda.
+                    Klien membuka <span className="font-mono">/f/:slug</span> tanpa akun dengan tampilan 4×4 Grid, Full Grid, atau List, menekan lama untuk unduh langsung/ZIP, serta mengirim pilihan favorit dan catatan revisi ke tab Analitik.
                   </p>
                 </div>
 
                 <div className="space-y-2">
                   <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
-                    <BarChart3 className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
-                    <span>Analitik &amp; Sampah Aman</span>
+                    <SlidersHorizontal className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
+                    <span>Pengaturan &amp; Sampah Aman</span>
                   </div>
                   <h3 className="text-base font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                    Statistik Real-Time &amp; Pemulihan Soft Delete
+                    Kebijakan cloud &amp; pemulihan Soft Delete
                   </h3>
                   <p className="text-xs text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                    Lacak kunjungan dan rasio unduh folder aktif dengan grafik Recharts, sementara item terhapus aman di Sampah sebelum kedaluwarsa retensi.
+                    Atur domain berbagi kustom, izin unduh asli, watermark pratinjau, kedaluwarsa default, serta retensi Sampah 7–60 hari lengkap dengan diagnostik Firestore &amp; Telegram di halaman Pengaturan.
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-4 border-t border-[#E6E8EC] dark:border-[#232329] text-xs text-[#6B7280] dark:text-[#71717A]">
                 <span className="inline-flex items-center gap-1.5">
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>Log Tautan Publik</span>
+                  <Grid2x2 className="w-3.5 h-3.5" />
+                  <span>4×4 Grid · Full · List</span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR Code &amp; PIN SHA-256</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1.5">
@@ -463,27 +490,27 @@ export function LandingPage({
               Alur Penggunaan
             </p>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5] [text-wrap:balance]">
-              Empat langkah dari pemotretan hingga foto diterima klien.
+              Empat langkah dari persiapan bot studio hingga foto diterima klien.
             </h2>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {[
               {
-                title: '01. Buat Folder & Atur Akses',
-                desc: 'Tentukan nama proyek, slug tautan /f/:slug otomatis, serta pilih status Publik, Kata Sandi, atau Privat lengkap dengan batas kedaluwarsa.',
+                title: '01. Setup Bot atau Gabung Tim',
+                desc: 'Masuk dengan Email/Google, siapkan Bot Telegram pribadi lewat wizard 4 langkah, atau masukkan Kode Tim MSG-XXXX-XXXX untuk bergabung ke workspace studio.',
               },
               {
-                title: '02. Unggah & Konversi RAW',
-                desc: 'Pilih hingga 100 foto JPG/RAW. Berkas RAW otomatis dikonversi ke JPG kualitas penuh sambil menjaga metadata kamera dan membuat thumbnail ringan.',
+                title: '02. Buat Folder & Konversi RAW',
+                desc: 'Buat folder dengan slug /f/:slug, atur status Publik, PIN, atau Privat, lalu unggah hingga 100 berkas RAW/JPG lengkap dengan EXIF utuh dan thumbnail otomatis.',
               },
               {
-                title: '03. Bagikan Tautan atau QR',
-                desc: 'Salin tautan berbagi atau unduh QR Code folder. Klien langsung melihat galeri di desktop maupun ponsel tanpa perlu menginstal aplikasi.',
+                title: '03. Bagikan Tautan, QR & Proofing',
+                desc: 'Bagikan tautan atau QR Code ke klien. Klien memilih foto favorit, mengirim catatan revisi, serta mengunduh langsung atau dikemas ke ZIP.',
               },
               {
-                title: '04. Pantau Unduhan & Favorit',
-                desc: 'Lihat grafik kunjungan, jumlah unduhan per foto, dan terima kiriman pilihan foto favorit (Proofing) klien langsung di dashboard Anda.',
+                title: '04. Kelola Tim, Analitik & Kebijakan',
+                desc: 'Atur peran Editor/Peninjau atau pindah tim di Manajemen Tim, pantau grafik kunjungan dan unduhan, serta sesuaikan retensi Sampah di Pengaturan.',
               },
             ].map((step) => (
               <div
@@ -506,13 +533,13 @@ export function LandingPage({
           id="modul"
           className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 border-t border-[#E6E8EC] dark:border-[#232329] space-y-8"
         >
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
             <div className="max-w-xl space-y-2">
               <p className="text-xs font-medium text-[#4F46E5] dark:text-[#6366F1]">
                 Fungsi Setiap Modul
               </p>
               <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5] [text-wrap:balance]">
-                Kenali setiap modul di dalam workspace Anda.
+                Kenali seluruh modul dan konfigurasi terbaru di workspace Anda.
               </h2>
             </div>
 
@@ -567,7 +594,7 @@ export function LandingPage({
                 <button
                   type="button"
                   onClick={primaryAction}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span>{isAuthenticated ? 'Buka Modul Ini' : 'Coba di Workspace'}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -576,12 +603,22 @@ export function LandingPage({
             </div>
 
             <div className="lg:col-span-6 bg-[#18181C] relative min-h-[260px] lg:min-h-[360px]">
-              <img
-                src={selectedModule.image}
-                alt={selectedModule.imageAlt}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
+              {!moduleImgFailed[selectedModule.id] ? (
+                <img
+                  src={selectedModule.image}
+                  alt={selectedModule.imageAlt}
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setModuleImgFailed((prev) => ({ ...prev, [selectedModule.id]: true }))
+                  }
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center text-zinc-400">
+                  <Camera className="w-8 h-8 mb-2 opacity-60" />
+                  <p className="text-xs">{selectedModule.captionTitle}</p>
+                </div>
+              )}
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent pointer-events-none" />
               <div className="absolute bottom-0 inset-x-0 p-5 sm:p-6 text-white space-y-1">
                 <p className="text-sm font-semibold">{selectedModule.captionTitle}</p>
@@ -593,7 +630,7 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Section 5: Architecture & Security + Final Conversion */}
+        {/* Section 5: Architecture, Security Configurations & Final Conversion */}
         <section
           id="keamanan"
           className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 border-t border-[#E6E8EC] dark:border-[#232329]"
@@ -602,31 +639,37 @@ export function LandingPage({
             <div className="lg:col-span-7 bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 sm:p-8 space-y-4">
               <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#71717A]">
                 <ShieldCheck className="w-4 h-4 text-[#4F46E5] dark:text-[#6366F1]" />
-                <span>Arsitektur Penyimpanan &amp; Keamanan Data</span>
+                <span>Arsitektur Keamanan &amp; Konfigurasi Workspace</span>
               </div>
               <h2 className="text-xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                Terintegrasi Cloud Firestore &amp; Arsip Media Bot Telegram
+                Terisolasi di Cloud Firestore dengan Kredensial Bot Tersegel Server
               </h2>
               <p className="text-xs sm:text-sm text-[#6B7280] dark:text-[#A1A1AA] leading-relaxed">
-                Akun Anda menggunakan autentikasi Firebase (Email/Kata Sandi atau Google), menyimpan indeks metadata dan hak akses folder di Cloud Firestore, serta mengarsipkan foto resolusi penuh dan thumbnail di Bot Telegram pribadi Anda tanpa batasan kompresi media sosial.
+                Autentikasi Firebase (Email/Kata Sandi &amp; Google) menjaga setiap workspace beserta hak akses Ketua Tim, Editor, dan Peninjau di Cloud Firestore. Token bot Telegram disegel di server (<span className="font-mono">uploadSeal</span> &amp; <span className="font-mono">readSeal</span>) sehingga tidak pernah terekspos di klien, sementara folder yang berpindah tim tetap dapat diakses melalui kunci baca sumbernya.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-[#E6E8EC] dark:border-[#232329] text-xs">
                 <div>
-                  <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">Akses Terisolasi</p>
+                  <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">
+                    PIN SHA-256 &amp; Auto-Logout
+                  </p>
                   <p className="text-[#6B7280] dark:text-[#71717A] mt-0.5">
-                    Folder terproteksi PIN diverifikasi lewat hash SHA-256
+                    Folder terproteksi PIN diverifikasi lewat hash SHA-256 dan sesi keluar otomatis setelah 30 menit nonaktif
                   </p>
                 </div>
                 <div>
-                  <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">Watermark Opsional</p>
+                  <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">
+                    Domain, Watermark &amp; Proofing
+                  </p>
                   <p className="text-[#6B7280] dark:text-[#71717A] mt-0.5">
-                    Atur label workspace di pratinjau galeri publik lewat Pengaturan
+                    Atur custom share domain, izin unduhan asli, label watermark, serta diagnostik koneksi live di Pengaturan
                   </p>
                 </div>
                 <div>
-                  <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">Light &amp; Dark Mode</p>
+                  <p className="font-medium text-[#111827] dark:text-[#F4F4F5]">
+                    Tema Terang &amp; Gelap
+                  </p>
                   <p className="text-[#6B7280] dark:text-[#71717A] mt-0.5">
-                    Tampilan adaptif beserta grafik analitik yang nyaman di mata
+                    Antarmuka dan grafik analitik beradaptasi konsisten pada mode Terang maupun Gelap
                   </p>
                 </div>
               </div>
@@ -635,10 +678,10 @@ export function LandingPage({
             <div className="lg:col-span-5 bg-[#111827] dark:bg-[#18181F] border border-[#232329] rounded-2xl p-6 sm:p-8 text-white flex flex-col justify-between gap-6">
               <div className="space-y-3">
                 <h2 className="text-xl font-semibold tracking-tight [text-wrap:balance]">
-                  Siap mengelola dan membagikan galeri foto Anda?
+                  Siap menyiapkan bot pribadi atau bergabung ke tim studio Anda?
                 </h2>
                 <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                  Masuk ke workspace untuk membuat folder pertama, mengonversi file RAW kamera, atau memantau analitik tautan klien Anda.
+                  Masuk ke workspace untuk menjalankan wizard Bot Telegram pribadi, mengelola kolaborator di Manajemen Tim, atau mengonversi dan membagikan galeri foto pertama Anda.
                 </p>
               </div>
 
@@ -646,7 +689,7 @@ export function LandingPage({
                 <button
                   type="button"
                   onClick={primaryAction}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span>{primaryLabel}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -660,31 +703,37 @@ export function LandingPage({
       {/* Quiet Footer */}
       <footer className="border-t border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#121215]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#6B7280] dark:text-[#71717A]">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-[#111827] dark:text-[#F4F4F5]">
-              Mighty Share Gallery
+              Mighty Share Workspace
             </span>
             <span aria-hidden="true">·</span>
-            <span>Ruang Kerja Fotografi &amp; Pengiriman Galeri Klien</span>
+            <span>Arsip Bot Pribadi, Manajemen Tim &amp; Pengiriman Galeri Klien</span>
           </div>
 
           <div className="flex items-center gap-5">
             <a
               href="#fitur"
-              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors"
+              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors whitespace-nowrap"
             >
               Fitur
             </a>
             <a
               href="#cara-kerja"
-              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors"
+              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors whitespace-nowrap"
             >
               Cara Kerja
+            </a>
+            <a
+              href="#modul"
+              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors whitespace-nowrap"
+            >
+              Modul
             </a>
             <button
               type="button"
               onClick={primaryAction}
-              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors cursor-pointer"
+              className="hover:text-[#111827] dark:hover:text-[#F4F4F5] transition-colors cursor-pointer whitespace-nowrap"
             >
               {primaryLabel}
             </button>

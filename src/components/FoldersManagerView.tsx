@@ -21,6 +21,9 @@ interface FoldersManagerViewProps {
   folders: Folder[];
   activeMedia: MediaItem[];
   copiedFolderId: string | null;
+  workspaceReadSeal?: string | null;
+  sourceReadSeals?: Record<string, string | null>;
+  readOnly?: boolean;
   onCreateFolder: () => void;
   onUploadMedia: () => void;
   onEditFolder: (folder: Folder) => void;
@@ -34,6 +37,9 @@ export function FoldersManagerView({
   folders,
   activeMedia,
   copiedFolderId,
+  workspaceReadSeal,
+  sourceReadSeals,
+  readOnly = false,
   onCreateFolder,
   onUploadMedia,
   onEditFolder,
@@ -132,24 +138,26 @@ export function FoldersManagerView({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:flex md:items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onCreateFolder}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>Folder Baru</span>
-          </button>
-          <button
-            type="button"
-            onClick={onUploadMedia}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#121215] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Unggah</span>
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="grid grid-cols-2 md:flex md:items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onCreateFolder}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>Folder Baru</span>
+            </button>
+            <button
+              type="button"
+              onClick={onUploadMedia}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E6E8EC] dark:border-[#232329] bg-white dark:bg-[#121215] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-white/5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Unggah</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Folder Cards Grid */}
@@ -159,16 +167,20 @@ export function FoldersManagerView({
             Tidak ada folder yang cocok
           </p>
           <p className="text-xs text-[#6B7280] dark:text-[#71717A] max-w-md mx-auto">
-            Coba ubah kata kunci pencarian atau filter status, atau buat folder baru untuk mengorganisasi media Anda.
+            {readOnly
+              ? 'Coba ubah kata kunci pencarian atau filter status untuk menampilkan folder.'
+              : 'Coba ubah kata kunci pencarian atau filter status, atau buat folder baru untuk mengorganisasi media Anda.'}
           </p>
-          <button
-            type="button"
-            onClick={onCreateFolder}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>Folder Baru</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={onCreateFolder}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>Folder Baru</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -208,6 +220,18 @@ export function FoldersManagerView({
                         }
                         thumbTelegramFileId={
                           coverItem?.thumbTelegramFileId || folder.coverTelegramFileId
+                        }
+                        readSeal={
+                          coverItem
+                            ? coverItem.readSeal ?? null
+                            : folder.sourceWorkspaceId &&
+                              sourceReadSeals &&
+                              Object.prototype.hasOwnProperty.call(
+                                sourceReadSeals,
+                                folder.sourceWorkspaceId
+                              )
+                            ? sourceReadSeals[folder.sourceWorkspaceId]
+                            : workspaceReadSeal
                         }
                         thumbMode
                         alt={folder.name}
@@ -370,24 +394,28 @@ export function FoldersManagerView({
                           <Copy className="w-3.5 h-3.5" />
                         )}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onEditFolder(folder)}
-                        className="p-2 rounded-lg text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#111827] dark:hover:text-[#F4F4F5] hover:bg-white dark:hover:bg-white/5 transition-colors cursor-pointer"
-                        title="Edit folder"
-                        aria-label={`Edit ${folder.name}`}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmTrashId(folder.id)}
-                        className="p-2 rounded-lg text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/50 transition-colors cursor-pointer"
-                        title="Pindahkan ke Sampah"
-                        aria-label={`Pindahkan ${folder.name} ke Sampah`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {!readOnly && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onEditFolder(folder)}
+                            className="p-2 rounded-lg text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#111827] dark:hover:text-[#F4F4F5] hover:bg-white dark:hover:bg-white/5 transition-colors cursor-pointer"
+                            title="Edit folder"
+                            aria-label={`Edit ${folder.name}`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTrashId(folder.id)}
+                            className="p-2 rounded-lg text-[#6B7280] dark:text-[#A1A1AA] hover:text-[#BE123C] dark:hover:text-[#FDA4AF] hover:bg-[#FFF1F2] dark:hover:bg-[#4C0519]/50 transition-colors cursor-pointer"
+                            title="Pindahkan ke Sampah"
+                            aria-label={`Pindahkan ${folder.name} ke Sampah`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}

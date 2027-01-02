@@ -21,6 +21,7 @@ import {
   deleteFolderRecord,
   deletePhotoFromFolder,
   deleteProofingSelection,
+  EMPTY_BOT_RUNTIME,
   getOwnerGalleryKey,
   listCloudActivities,
   listFolderAnalyticsEvents,
@@ -28,10 +29,13 @@ import {
   listFolderProofingSelections,
   listMyFolders,
   loadCloudWorkspaceSettings,
+  loadWorkspaceContext,
+  loadWorkspaceReadSeal,
   movePhotoBetweenFolders,
   restoreFolderRecord,
   restorePhotoRecord,
   saveCloudWorkspaceSettings,
+  saveWorkspaceSettingsById,
   setFolderCoverPhoto,
   softDeleteFolderRecord,
   softDeletePhotoRecord,
@@ -39,6 +43,7 @@ import {
   updatePhotoMetadata,
 } from './services/firestoreGallery';
 import {
+  buildTelegramFileUrl,
   clearSessionActivity,
   computeRemainingRetentionDays,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -73,6 +78,10 @@ import type {
   PhotoItem,
   ProofingSelection,
   UserAccount,
+  WorkspaceBotRuntime,
+  WorkspaceMember,
+  WorkspaceRecord,
+  WorkspaceRole,
   WorkspaceSettings,
 } from './types';
 import { AnalyticsLinksView } from './components/AnalyticsLinksView';
@@ -84,11 +93,13 @@ import { LandingPage } from './components/LandingPage';
 import { LoginPage } from './components/LoginPage';
 import { MediaGalleryView } from './components/MediaGalleryView';
 import { MediaLightboxModal } from './components/MediaLightboxModal';
+import { OnboardingView } from './components/OnboardingView';
 import { PublicShareView } from './components/PublicShareView';
 import { QrCodeModal } from './components/QrCodeModal';
 import { RawConverterView } from './components/RawConverterView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
+import { TeamManagementView } from './components/TeamManagementView';
 import { StatusBadge } from './components/StatusBadge';
 import { TrashView } from './components/TrashView';
 import { UploadModal } from './components/UploadModal';
@@ -97,9 +108,37 @@ import {
   type WorkspaceLoadStage,
 } from './components/WorkspaceLoadingScreen';
 
+const PENDING_JOIN_STORAGE_KEY = 'mightyshare_pending_join_code';
+
+function capturePendingJoinCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = new URLSearchParams(window.location.search).get('join');
+    if (raw && raw.trim().length > 0) {
+      const normalized = raw.trim().toUpperCase();
+      window.sessionStorage.setItem(PENDING_JOIN_STORAGE_KEY, normalized);
+      return normalized;
+    }
+    const stored = window.sessionStorage.getItem(PENDING_JOIN_STORAGE_KEY);
+    return stored && stored.trim().length > 0 ? stored.trim().toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingJoinStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PENDING_JOIN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 type AppRouteState =
   | { kind: 'landing' }
   | { kind: 'login' }
+  | { kind: 'onboarding' }
   | { kind: 'public'; slug: string }
   | { kind: 'workspace'; module: DashboardModule; folderId?: string | null };
 
@@ -129,6 +168,11 @@ const MODULE_META: Record<DashboardModule, { title: string; subtitle: string; pa
     subtitle: 'Pulihkan item sementara sebelum masa retensi otomatis berakhir.',
     path: '/trash',
   },
+  team: {
+    title: 'Manajemen Tim',
+    subtitle: 'Kelola kode undangan, persetujuan anggota, dan peran kolaborator studio.',
+    path: '/team',
+  },
   settings: {
     title: 'Pengaturan',
     subtitle: 'Konfigurasi profil workspace, retensi data, dan diagnostik koneksi.',
@@ -141,6 +185,10 @@ function parseRouteFromBrowser(): AppRouteState {
   const params = new URLSearchParams(window.location.search);
   const querySlug = params.get('folder');
   if (querySlug) return { kind: 'public', slug: querySlug };
+  const joinCode = params.get('join');
+  if (joinCode && joinCode.trim().length > 0) {
+    return { kind: 'login' };
+  }
 
   const path = window.location.pathname;
   const shareMatch = path.match(/^\/f\/([^/]+)/);
@@ -160,6 +208,8 @@ function parseRouteFromBrowser(): AppRouteState {
   switch (path) {
     case '/login':
       return { kind: 'login' };
+    case '/onboarding':
+      return { kind: 'onboarding' };
     case '/dashboard':
       return { kind: 'workspace', module: 'dashboard' };
     case '/folders':
@@ -171,6 +221,8 @@ function parseRouteFromBrowser(): AppRouteState {
       return { kind: 'workspace', module: 'analytics' };
     case '/trash':
       return { kind: 'workspace', module: 'trash' };
+    case '/team':
+      return { kind: 'workspace', module: 'team' };
     case '/settings':
       return { kind: 'workspace', module: 'settings' };
     case '/':
@@ -200,6 +252,8 @@ export default function App() {
   const [route, setRoute] = useState<AppRouteState>(() => parseRouteFromBrowser());
   const [authInitialized, setAuthInitialized] = useState(false);
   const [workspaceLoadingStage, setWorkspaceLoadingStage] = useState<WorkspaceLoadStage | null>(null);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
+  const [loadedUid, setLoadedUid] = useState<string | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Firebase Cloud State
@@ -215,6 +269,19 @@ export default function App() {
     botUsername: null,
     error: null,
   });
+  const [managerBotStatus, setManagerBotStatus] = useState<{
+    configured: boolean;
+    username: string | null;
+  }>({ configured: false, username: null });
+  const [workspaceRecord, setWorkspaceRecord] = useState<WorkspaceRecord | null>(null);
+  const [workspaceMember, setWorkspaceMember] = useState<WorkspaceMember | null>(null);
+  const [botRuntime, setBotRuntime] = useState<WorkspaceBotRuntime>(EMPTY_BOT_RUNTIME);
+  const [sourceReadSeals, setSourceReadSeals] = useState<Record<string, string | null>>({});
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [removedFromTeamNotice, setRemovedFromTeamNotice] = useState<string | null>(null);
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
+    capturePendingJoinCodeFromUrl()
+  );
 
   // Settings
   const [settings, setSettings] = useState<WorkspaceSettings>(() =>
@@ -299,6 +366,15 @@ export default function App() {
     };
   }, [clearTransitionTimers]);
 
+  // Safety guarantee: never stay stuck in 'ready' transition state
+  useEffect(() => {
+    if (workspaceLoadingStage !== 'ready') return;
+    const id = window.setTimeout(() => {
+      setWorkspaceLoadingStage((prev) => (prev === 'ready' ? null : prev));
+    }, 360);
+    return () => window.clearTimeout(id);
+  }, [workspaceLoadingStage]);
+
   useEffect(() => {
     purgeLegacyDemoStorage();
   }, []);
@@ -363,6 +439,7 @@ export default function App() {
           setDetectedServerRuntime(data.runtime);
         }
         if (data?.telegram) setTelegramStatus(data.telegram);
+        if (data?.managerBot) setManagerBotStatus(data.managerBot);
       })
       .catch((err) => {
         setTelegramStatus({
@@ -385,73 +462,181 @@ export default function App() {
     []
   );
 
-  const loadFirebaseWorkspace = useCallback(async (uid: string) => {
-    setFbLoading(true);
-    try {
-      const [myFolders, cloudSettings, cloudActivities] = await Promise.all([
-        listMyFolders(uid),
-        loadCloudWorkspaceSettings(uid),
-        listCloudActivities(uid),
-      ]);
-
-      const mergedSettings: WorkspaceSettings = {
-        ...loadWorkspaceSettings(uid),
-        ...(cloudSettings || {}),
-      };
-      setSettings(mergedSettings);
-      saveWorkspaceSettings(uid, mergedSettings);
-      setFbActivities(cloudActivities);
-
-      // Auto-purge cloud trash items past retention days (best-effort)
-      const retentionDays = mergedSettings.trashRetentionDays || 30;
-      const expiredFolderIds = new Set<string>();
-      for (const f of myFolders) {
-        if (f.deletedAt && computeRemainingRetentionDays(f.deletedAt, retentionDays) === 0) {
-          expiredFolderIds.add(f.id);
-          await deleteFolderRecord(f.id).catch(() => {});
-        }
-      }
-      const survivingFolders = myFolders.filter((f) => !expiredFolderIds.has(f.id));
-      setFbRawFolders(survivingFolders);
-
-      const allPhotos: PhotoItem[] = [];
-      const allEvents: AnalyticsEventRecord[] = [];
-      const allProofing: ProofingSelection[] = [];
-
-      await Promise.all(
-        survivingFolders.map(async (f) => {
-          try {
-            const key = f.isPublic ? 'public' : await getOwnerGalleryKey(f.id);
-            const [photos, events, proofs] = await Promise.all([
-              listFolderPhotos(f.id, key),
-              listFolderAnalyticsEvents(f.id),
-              listFolderProofingSelections(f.id),
-            ]);
-
-            for (const p of photos) {
-              if (p.deletedAt && computeRemainingRetentionDays(p.deletedAt, retentionDays) === 0) {
-                await deletePhotoFromFolder({ folder: f, galleryKey: key, photo: p }).catch(() => {});
-              } else {
-                allPhotos.push(p);
-              }
+  const loadFirebaseWorkspace = useCallback(
+    async (uid: string): Promise<{ needsOnboarding: boolean }> => {
+      const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            reject(new Error(`Waktu tunggu ${label} habis. Periksa koneksi internet Anda.`));
+          }, ms);
+          promise.then(
+            (val) => {
+              window.clearTimeout(timer);
+              resolve(val);
+            },
+            (err) => {
+              window.clearTimeout(timer);
+              reject(err);
             }
-            allEvents.push(...events);
-            allProofing.push(...proofs);
-          } catch {
-            // ignore inaccessible folder
-          }
-        })
-      );
+          );
+        });
 
-      setFbRawPhotos(allPhotos);
-      setFbAnalyticsEvents(allEvents);
-      setFbProofing(
-        allProofing.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      );
-    } finally {
-      setFbLoading(false);
-    }
-  }, []);
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        return { needsOnboarding: false };
+      }
+      setFbLoading(true);
+      try {
+        const wsCtx = await withTimeout(
+          loadWorkspaceContext(uid),
+          12_000,
+          'memuat profil & workspace'
+        );
+        if (!auth.currentUser || auth.currentUser.uid !== uid) {
+          return { needsOnboarding: false };
+        }
+        setWorkspaceRecord(wsCtx.workspace);
+        setWorkspaceMember(wsCtx.member);
+        setBotRuntime(wsCtx.botRuntime);
+        setNeedsOnboarding(wsCtx.needsOnboarding);
+        setRemovedFromTeamNotice(
+          wsCtx.wasRemovedFromTeam
+            ? 'Anda tidak lagi menjadi anggota workspace tersebut. Pilih gabung tim lain atau buat workspace pribadi.'
+            : null
+        );
+        setSession((prev) =>
+          prev && prev.user
+            ? {
+                ...prev,
+                user: {
+                  ...prev.user,
+                  workspaceRole: wsCtx.member?.role || 'owner',
+                  workspaceId: wsCtx.workspace?.id || null,
+                },
+              }
+            : prev
+        );
+
+        if (wsCtx.needsOnboarding) {
+          setFbRawFolders([]);
+          setFbRawPhotos([]);
+          setFbAnalyticsEvents([]);
+          setFbProofing([]);
+          setFbActivities([]);
+          setSourceReadSeals({});
+          return { needsOnboarding: true };
+        }
+
+        const [myFolders, cloudSettings, cloudActivities] = await Promise.all([
+          withTimeout(listMyFolders(uid, wsCtx.workspace?.id), 12_000, 'memuat daftar folder'),
+          withTimeout(loadCloudWorkspaceSettings(uid), 8_000, 'memuat pengaturan').catch(() => null),
+          withTimeout(listCloudActivities(uid), 8_000, 'memuat aktivitas').catch(() => []),
+        ]);
+
+        const mergedSettings: WorkspaceSettings = {
+          ...loadWorkspaceSettings(uid),
+          ...(cloudSettings || {}),
+          ...(wsCtx.settings || {}),
+        };
+        setSettings(mergedSettings);
+        saveWorkspaceSettings(uid, mergedSettings);
+        setFbActivities(cloudActivities);
+
+        const canPurgeFolders = wsCtx.member?.role === 'owner';
+
+        // Auto-purge cloud trash items past retention days (non-blocking background task)
+        const retentionDays = mergedSettings.trashRetentionDays || 30;
+        const expiredFolderIds = new Set<string>();
+        for (const f of myFolders) {
+          if (
+            f.deletedAt &&
+            computeRemainingRetentionDays(f.deletedAt, retentionDays) === 0 &&
+            (canPurgeFolders || f.ownerId === uid)
+          ) {
+            expiredFolderIds.add(f.id);
+            void deleteFolderRecord(f.id).catch(() => {});
+          }
+        }
+        const survivingFolders = myFolders.filter((f) => !expiredFolderIds.has(f.id));
+        setFbRawFolders(survivingFolders);
+
+        const allPhotos: PhotoItem[] = [];
+        const allEvents: AnalyticsEventRecord[] = [];
+        const allProofing: ProofingSelection[] = [];
+
+        await Promise.all(
+          survivingFolders.map(async (f) => {
+            try {
+              const folderData = await withTimeout(
+                (async () => {
+                  const key = f.isPublic ? 'public' : await getOwnerGalleryKey(f.id);
+                  const [photos, events, proofs] = await Promise.all([
+                    listFolderPhotos(f.id, key),
+                    listFolderAnalyticsEvents(f.id),
+                    listFolderProofingSelections(f.id),
+                  ]);
+                  return { key, photos, events, proofs };
+                })(),
+                10_000,
+                `memuat isi folder ${f.name}`
+              );
+
+              for (const p of folderData.photos) {
+                if (
+                  p.deletedAt &&
+                  computeRemainingRetentionDays(p.deletedAt, retentionDays) === 0 &&
+                  (canPurgeFolders || p.ownerId === uid)
+                ) {
+                  void deletePhotoFromFolder({
+                    folder: f,
+                    galleryKey: folderData.key,
+                    photo: p,
+                  }).catch(() => {});
+                } else {
+                  allPhotos.push(p);
+                }
+              }
+              allEvents.push(...folderData.events);
+              allProofing.push(...folderData.proofs);
+            } catch {
+              // ignore inaccessible or timed-out folder so login never stalls
+            }
+          })
+        );
+
+        const uniqueSourceWsIds = Array.from(
+          new Set(
+            survivingFolders
+              .map((f) => f.sourceWorkspaceId?.trim() || '')
+              .filter((srcId) => srcId.length > 0 && srcId !== wsCtx.workspace?.id)
+          )
+        );
+        const resolvedSourceSeals: Record<string, string | null> = {};
+        if (uniqueSourceWsIds.length > 0) {
+          await Promise.all(
+            uniqueSourceWsIds.map(async (srcId) => {
+              const seal = await withTimeout(
+                loadWorkspaceReadSeal(srcId),
+                6_000,
+                'memuat kunci baca folder pindahan'
+              ).catch(() => null);
+              resolvedSourceSeals[srcId] = seal;
+            })
+          );
+        }
+        setSourceReadSeals(resolvedSourceSeals);
+
+        setFbRawPhotos(allPhotos);
+        setFbAnalyticsEvents(allEvents);
+        setFbProofing(
+          allProofing.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        );
+        return { needsOnboarding: false };
+      } finally {
+        setFbLoading(false);
+      }
+    },
+    []
+  );
 
   const performSessionSignOut = useCallback(
     async (reasonNotice: string | null) => {
@@ -460,17 +645,20 @@ export default function App() {
       try {
         clearTransitionTimers();
         loadedUidRef.current = null;
+        setLoadedUid(null);
         inFlightUidRef.current = null;
         pendingWelcomeNameRef.current = null;
         setWorkspaceLoadingStage(null);
+        setWorkspaceLoadError(null);
         clearSessionActivity();
         purgeLegacyDemoStorage();
-        try {
-          await signOut(auth);
-        } catch {
-          // ignore signOut failure
-        }
         setSession(null);
+        setWorkspaceRecord(null);
+        setWorkspaceMember(null);
+        setBotRuntime(EMPTY_BOT_RUNTIME);
+        setSourceReadSeals({});
+        setNeedsOnboarding(false);
+        setRemovedFromTeamNotice(null);
         setOpenedFolderId(null);
         setFbRawFolders([]);
         setFbRawPhotos([]);
@@ -487,6 +675,11 @@ export default function App() {
           setRoute({ kind: 'login' });
           syncUrlPath('/login', true);
         }
+        try {
+          await signOut(auth);
+        } catch {
+          // ignore signOut failure
+        }
       } finally {
         idleLogoutInProgressRef.current = false;
       }
@@ -496,39 +689,82 @@ export default function App() {
 
   const ensureWorkspaceLoaded = useCallback(
     (uid: string) => {
-      if (loadedUidRef.current === uid || inFlightUidRef.current === uid) {
+      if (
+        !auth.currentUser ||
+        auth.currentUser.uid !== uid ||
+        loadedUidRef.current === uid ||
+        inFlightUidRef.current === uid
+      ) {
         return;
       }
       inFlightUidRef.current = uid;
+      setWorkspaceLoadError(null);
       setWorkspaceLoadingStage('loading_workspace');
       void loadFirebaseWorkspace(uid)
-        .then(() => {
-          if (inFlightUidRef.current !== uid) return;
+        .then((res) => {
+          if (inFlightUidRef.current !== uid || auth.currentUser?.uid !== uid) {
+            if (inFlightUidRef.current === uid) inFlightUidRef.current = null;
+            return;
+          }
           loadedUidRef.current = uid;
+          setLoadedUid(uid);
           inFlightUidRef.current = null;
+          setWorkspaceLoadError(null);
           const welcomeName = pendingWelcomeNameRef.current;
           pendingWelcomeNameRef.current = null;
+          if (res.needsOnboarding) {
+            setOpenedFolderId(null);
+            setRoute({ kind: 'onboarding' });
+            syncUrlPath('/onboarding', true);
+            setWorkspaceLoadingStage(null);
+            return;
+          }
+          clearPendingJoinStorage();
+          setPendingJoinCode(null);
+          if (
+            routeKindRef.current === 'landing' ||
+            routeKindRef.current === 'login' ||
+            routeKindRef.current === 'onboarding'
+          ) {
+            setOpenedFolderId(null);
+            setRoute({ kind: 'workspace', module: 'dashboard' });
+            syncUrlPath('/dashboard', true);
+          }
           scheduleReadyToDashboard(0, () => {
             if (welcomeName) {
               showToast(`Masuk sebagai ${welcomeName}.`);
             }
           });
         })
-        .catch(() => {
+        .catch((err) => {
           if (inFlightUidRef.current === uid) {
             inFlightUidRef.current = null;
             pendingWelcomeNameRef.current = null;
-            setWorkspaceLoadingStage(null);
+            setWorkspaceLoadError(
+              err instanceof Error && err.message
+                ? err.message
+                : 'Gagal menghubungkan ke Cloud Firestore. Silakan coba lagi.'
+            );
+            setWorkspaceLoadingStage('loading_workspace');
           }
         });
     },
-    [loadFirebaseWorkspace, scheduleReadyToDashboard, showToast]
+    [loadFirebaseWorkspace, scheduleReadyToDashboard, showToast, syncUrlPath]
   );
 
   // Sync Firebase Auth listener (runs once on auth sign-in / sign-out / hydration)
   useEffect(() => {
     let cancelled = false;
+    const authTimeoutId = window.setTimeout(() => {
+      if (!cancelled) {
+        setAuthInitialized(true);
+      }
+    }, 6000);
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      window.clearTimeout(authTimeoutId);
+      if (cancelled) return;
+
       if (fbUser) {
         if (isIdleSessionExpired(IDLE_LOGOUT_TIMEOUT_MS)) {
           await performSessionSignOut(
@@ -547,41 +783,50 @@ export default function App() {
         lastActivityRef.current = getLastSessionActivity() ?? now;
         lastPersistedActivityRef.current = lastActivityRef.current;
 
-        try {
-          const token = await fbUser.getIdToken();
-          if (cancelled) return;
-          const email = (fbUser.email || '').toLowerCase();
-          const name = fbUser.displayName?.trim() || email.split('@')[0] || 'Kreator';
-          syncUserProfileToFirestore(fbUser).catch(() => {});
-          setIdleLogoutNotice(null);
-          setSession({
-            isAuthenticated: true,
-            mode: 'firebase',
-            user: { id: fbUser.uid, name, email, role: 'admin' },
-            token,
-          });
-          setSettings(loadWorkspaceSettings(fbUser.uid));
-          setAuthInitialized(true);
-          ensureWorkspaceLoaded(fbUser.uid);
-        } catch {
-          if (!cancelled) {
-            setAuthInitialized(true);
-            setWorkspaceLoadingStage(null);
-          }
-        }
+        const email = (fbUser.email || '').toLowerCase();
+        const name = fbUser.displayName?.trim() || email.split('@')[0] || 'Kreator';
+        void syncUserProfileToFirestore(fbUser).catch(() => {});
+        setIdleLogoutNotice(null);
+        setSession({
+          isAuthenticated: true,
+          mode: 'firebase',
+          user: { id: fbUser.uid, name, email, role: 'admin' },
+        });
+        setSettings(loadWorkspaceSettings(fbUser.uid));
+        setAuthInitialized(true);
+        ensureWorkspaceLoaded(fbUser.uid);
+
+        void fbUser
+          .getIdToken()
+          .then((token) => {
+            if (cancelled) return;
+            setSession((prev) =>
+              prev && prev.user?.id === fbUser.uid ? { ...prev, token } : prev
+            );
+          })
+          .catch(() => {});
       } else {
         loadedUidRef.current = null;
+        setLoadedUid(null);
         inFlightUidRef.current = null;
         pendingWelcomeNameRef.current = null;
         clearSessionActivity();
         purgeLegacyDemoStorage();
         setSession(null);
+        setWorkspaceRecord(null);
+        setWorkspaceMember(null);
+        setBotRuntime(EMPTY_BOT_RUNTIME);
+        setSourceReadSeals({});
+        setNeedsOnboarding(false);
+        setRemovedFromTeamNotice(null);
+        setWorkspaceLoadError(null);
         setWorkspaceLoadingStage(null);
         setAuthInitialized(true);
       }
     });
     return () => {
       cancelled = true;
+      window.clearTimeout(authTimeoutId);
       unsub();
     };
   }, [ensureWorkspaceLoaded, performSessionSignOut]);
@@ -690,16 +935,43 @@ export default function App() {
     };
   }, [session?.isAuthenticated, performSessionSignOut, showToast]);
 
-  // Redirect URL to /dashboard when logged in (never back to landing/login) or /login when logged out
+  // Redirect URL to /onboarding or /dashboard when logged in, or /login when logged out
   useEffect(() => {
     if (route.kind === 'public') return;
     if (!authInitialized && !session) return;
 
-    if (session?.isAuthenticated && (route.kind === 'landing' || route.kind === 'login')) {
-      setOpenedFolderId(null);
-      setRoute({ kind: 'workspace', module: 'dashboard' });
-      syncUrlPath('/dashboard', true);
+    if (
+      session?.isAuthenticated &&
+      session.user &&
+      loadedUid !== session.user.id &&
+      loadedUidRef.current !== session.user.id &&
+      inFlightUidRef.current !== session.user.id &&
+      !workspaceLoadError
+    ) {
+      ensureWorkspaceLoaded(session.user.id);
       return;
+    }
+
+    if (
+      session?.isAuthenticated &&
+      session.user &&
+      (loadedUid === session.user.id || loadedUidRef.current === session.user.id)
+    ) {
+      if (needsOnboarding) {
+        if (route.kind !== 'onboarding') {
+          setOpenedFolderId(null);
+          setRoute({ kind: 'onboarding' });
+          syncUrlPath('/onboarding', true);
+        }
+        return;
+      }
+
+      if (route.kind === 'landing' || route.kind === 'login' || route.kind === 'onboarding') {
+        setOpenedFolderId(null);
+        setRoute({ kind: 'workspace', module: 'dashboard' });
+        syncUrlPath('/dashboard', true);
+        return;
+      }
     }
 
     if (session?.isAuthenticated && route.kind === 'workspace') {
@@ -707,17 +979,32 @@ export default function App() {
         route.module === 'folders' && route.folderId
           ? `/folders/${encodeURIComponent(route.folderId)}`
           : MODULE_META[route.module].path;
-      if (window.location.pathname === '/' || window.location.pathname === '/beranda' || window.location.pathname === '/login') {
+      if (
+        window.location.pathname === '/' ||
+        window.location.pathname === '/beranda' ||
+        window.location.pathname === '/login' ||
+        window.location.pathname === '/onboarding'
+      ) {
         syncUrlPath(targetPath, true);
       }
       return;
     }
 
-    if (route.kind === 'workspace' && !session?.isAuthenticated) {
+    if ((route.kind === 'workspace' || route.kind === 'onboarding') && !session?.isAuthenticated) {
       setRoute({ kind: 'login' });
       syncUrlPath('/login', true);
     }
-  }, [route, session, authInitialized, syncUrlPath]);
+  }, [
+    route,
+    session,
+    authInitialized,
+    loadedUid,
+    workspaceLoadingStage,
+    needsOnboarding,
+    workspaceLoadError,
+    ensureWorkspaceLoaded,
+    syncUrlPath,
+  ]);
 
   // Aggregate real Firebase visit/download metrics from analyticsEvents
   const fbMetricsMap = useMemo(() => {
@@ -759,13 +1046,23 @@ export default function App() {
     const trashedF = mappedFolders.filter((f) => Boolean(f.deletedAt));
     const activeFolderIdSet = new Set(activeF.map((f) => f.id));
 
-    const mappedMedia: MediaItem[] = fbRawPhotos.map((p) =>
-      mapPhotoItemToMediaItem(
+    const rawFolderMap = new Map(fbRawFolders.map((f) => [f.id, f]));
+    const activeWsId = workspaceRecord?.id || null;
+
+    const mappedMedia: MediaItem[] = fbRawPhotos.map((p) => {
+      const parentRaw = rawFolderMap.get(p.folderId);
+      const srcWsId = parentRaw?.sourceWorkspaceId?.trim() || '';
+      const resolvedSeal =
+        srcWsId && srcWsId !== activeWsId
+          ? sourceReadSeals[srcWsId] ?? null
+          : botRuntime.readSeal;
+      return mapPhotoItemToMediaItem(
         p,
         fbMetricsMap.mediaDownloads.get(p.id) || 0,
-        p.deletedAt ?? null
-      )
-    );
+        p.deletedAt ?? null,
+        resolvedSeal
+      );
+    });
 
     const activeM = mappedMedia.filter(
       (m) => !m.deletedAt && activeFolderIdSet.has(m.folderId)
@@ -781,7 +1078,16 @@ export default function App() {
       activities: fbActivities,
       proofingSelections: fbProofing,
     };
-  }, [fbRawFolders, fbRawPhotos, fbMetricsMap, fbActivities, fbProofing]);
+  }, [
+    fbRawFolders,
+    fbRawPhotos,
+    fbMetricsMap,
+    fbActivities,
+    fbProofing,
+    botRuntime.readSeal,
+    sourceReadSeals,
+    workspaceRecord?.id,
+  ]);
 
   const usedStorageMb = useMemo(() => {
     const allM = [...activeMedia, ...trashedMedia];
@@ -841,27 +1147,43 @@ export default function App() {
       lastPersistedActivityRef.current = now;
       setIdleLogoutNotice(null);
       setSession(fbSession);
-      setRoute({ kind: 'workspace', module: 'dashboard' });
-      syncUrlPath('/dashboard', true);
+      setAuthInitialized(true);
 
       const welcomeName = fbSession.user?.name || 'Kreator';
       const uid = fbSession.user?.id;
       if (uid) {
         setSettings(loadWorkspaceSettings(uid));
         if (loadedUidRef.current === uid) {
+          if (needsOnboarding) {
+            setRoute({ kind: 'onboarding' });
+            syncUrlPath('/onboarding', true);
+          } else {
+            setRoute({ kind: 'workspace', module: 'dashboard' });
+            syncUrlPath('/dashboard', true);
+          }
+          setWorkspaceLoadingStage(null);
           showToast(`Masuk sebagai ${welcomeName}.`);
         } else {
           pendingWelcomeNameRef.current = welcomeName;
           ensureWorkspaceLoaded(uid);
         }
       } else {
+        setRoute({ kind: 'workspace', module: 'dashboard' });
+        syncUrlPath('/dashboard', true);
         clearTransitionTimers();
         scheduleReadyToDashboard(150, () => {
           showToast(`Masuk sebagai ${welcomeName}.`);
         });
       }
     },
-    [clearTransitionTimers, ensureWorkspaceLoaded, scheduleReadyToDashboard, syncUrlPath, showToast]
+    [
+      clearTransitionTimers,
+      ensureWorkspaceLoaded,
+      needsOnboarding,
+      scheduleReadyToDashboard,
+      syncUrlPath,
+      showToast,
+    ]
   );
 
   const handleLogout = useCallback(async () => {
@@ -930,6 +1252,7 @@ export default function App() {
         pin: payload.password || '',
         ownerId: session.user.id,
         ownerName: session.user.name,
+        workspaceId: workspaceRecord?.id || null,
         expiresAt: defaultExpiryIso,
       });
       recordCloudActivity(
@@ -1156,7 +1479,10 @@ export default function App() {
     const base = (media.originalFilename || media.title || 'foto').replace(/\.[^.]+$/, '');
     const fileName = `${base.replace(/[^a-zA-Z0-9._-]/g, '_') || 'foto'}.jpg`;
     const fetchUrl = media.telegramFileId
-      ? `/api/telegram/file/${encodeURIComponent(media.telegramFileId)}?download=1&name=${encodeURIComponent(fileName)}`
+      ? buildTelegramFileUrl(media.telegramFileId, media.readSeal ?? botRuntime.readSeal, {
+          download: true,
+          name: fileName,
+        })
       : media.url;
 
     try {
@@ -1307,11 +1633,24 @@ export default function App() {
     setFbUploadOpen(true);
   };
 
+  const effectiveWorkspaceRole: WorkspaceRole = workspaceMember?.role || 'owner';
+  const canEditMedia = effectiveWorkspaceRole !== 'viewer';
+  const effectiveTelegramStatus: AuthStatus['telegram'] = botRuntime.configured
+    ? {
+        configured: true,
+        botUsername: botRuntime.botUsername,
+        error: null,
+      }
+    : telegramStatus;
+
   const handleSaveSettings = (next: WorkspaceSettings) => {
     setSettings(next);
     if (session?.user?.id) {
       saveWorkspaceSettings(session.user.id, next);
       void saveCloudWorkspaceSettings(session.user.id, next);
+    }
+    if (effectiveWorkspaceRole === 'owner' && workspaceRecord?.id) {
+      void saveWorkspaceSettingsById(workspaceRecord.id, next);
     }
     showToast('Pengaturan workspace berhasil disimpan.');
   };
@@ -1357,15 +1696,80 @@ export default function App() {
     return <LandingLoadingScreen />;
   }
 
-  // 3. Authenticated Transition / Workspace Loading Screen — Direct entry into Dashboard
+  // 3. Authenticated Transition / Workspace Loading Screen
   if (
     session?.isAuthenticated &&
-    (route.kind === 'landing' || route.kind === 'login' || workspaceLoadingStage !== null)
+    (workspaceLoadError !== null ||
+      route.kind === 'landing' ||
+      route.kind === 'login' ||
+      workspaceLoadingStage !== null)
   ) {
     return (
       <WorkspaceLoadingScreen
-        stage={workspaceLoadingStage || 'loading_workspace'}
+        stage={
+          workspaceLoadingStage ||
+          (loadedUid === session.user?.id && !needsOnboarding ? 'ready' : 'loading_workspace')
+        }
         user={session.user}
+        error={workspaceLoadError}
+        onRetry={() => {
+          setWorkspaceLoadError(null);
+          loadedUidRef.current = null;
+          setLoadedUid(null);
+          inFlightUidRef.current = null;
+          if (session.user?.id) {
+            ensureWorkspaceLoaded(session.user.id);
+          }
+        }}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
+  // 3b. Onboarding Gate — New user or member removed/pending team approval
+  if (session?.isAuthenticated && session.user && (needsOnboarding || route.kind === 'onboarding')) {
+    return (
+      <OnboardingView
+        user={{
+          uid: session.user.id,
+          name: session.user.name,
+          email: session.user.email,
+        }}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onLogout={handleLogout}
+        initialJoinCode={pendingJoinCode}
+        pendingJoin={
+          workspaceMember?.status === 'pending' && workspaceRecord
+            ? {
+                workspaceId: workspaceRecord.id,
+                workspaceName: workspaceRecord.name,
+                role: workspaceMember.role,
+              }
+            : null
+        }
+        removedNotice={removedFromTeamNotice}
+        managerBotStatus={managerBotStatus}
+        onCompletedWorkspace={async () => {
+          clearPendingJoinStorage();
+          setPendingJoinCode(null);
+          const uid = session.user!.id;
+          loadedUidRef.current = null;
+          setLoadedUid(null);
+          inFlightUidRef.current = uid;
+          try {
+            const res = await loadFirebaseWorkspace(uid);
+            loadedUidRef.current = uid;
+            setLoadedUid(uid);
+            if (!res.needsOnboarding) {
+              setRoute({ kind: 'workspace', module: 'dashboard' });
+              syncUrlPath('/dashboard', true);
+              showToast('Workspace siap digunakan.');
+            }
+          } finally {
+            inFlightUidRef.current = null;
+          }
+        }}
       />
     );
   }
@@ -1395,6 +1799,11 @@ export default function App() {
       <LoginPage
         theme={theme}
         sessionNotice={idleLogoutNotice}
+        inviteNotice={
+          pendingJoinCode
+            ? `Undangan Tim (${pendingJoinCode}): masuk atau daftar akun terlebih dahulu untuk bergabung ke tim.`
+            : null
+        }
         onDismissNotice={() => setIdleLogoutNotice(null)}
         onBackToLanding={() => {
           setIdleLogoutNotice(null);
@@ -1407,7 +1816,7 @@ export default function App() {
     );
   }
 
-  const activeModule = route.module;
+  const activeModule = route.kind === 'workspace' ? route.module : 'dashboard';
   const openedFolder =
     activeModule === 'folders' && openedFolderId
       ? activeFolders.find((f) => f.id === openedFolderId) || null
@@ -1473,7 +1882,7 @@ export default function App() {
                 )}
               </button>
 
-              {activeModule !== 'folders' && (
+              {canEditMedia && activeModule !== 'folders' && (
                 <>
                   <button
                     type="button"
@@ -1517,6 +1926,9 @@ export default function App() {
                   activeMedia={activeMedia}
                   activities={activities}
                   analyticsEvents={fbAnalyticsEvents}
+                  workspaceReadSeal={botRuntime.readSeal}
+                  sourceReadSeals={sourceReadSeals}
+                  readOnly={!canEditMedia}
                   copiedFolderId={copiedFolderId}
                   onCopyShareLink={handleCopyShareLink}
                   onOpenFolderInMedia={openFolderDetail}
@@ -1539,6 +1951,7 @@ export default function App() {
                       activeMedia={activeMedia}
                       selectedFolderFilter={openedFolder.id}
                       hideFolderFilter
+                      readOnly={!canEditMedia}
                       onChangeFolderFilter={(folderId) =>
                         folderId === 'all' ? closeFolderDetail() : openFolderDetail(folderId)
                       }
@@ -1555,6 +1968,9 @@ export default function App() {
                     folders={activeFolders}
                     activeMedia={activeMedia}
                     copiedFolderId={copiedFolderId}
+                    workspaceReadSeal={botRuntime.readSeal}
+                    sourceReadSeals={sourceReadSeals}
+                    readOnly={!canEditMedia}
                     onCreateFolder={() => {
                       setEditingFolder(null);
                       setFolderModalOpen(true);
@@ -1579,6 +1995,7 @@ export default function App() {
                   trashedMedia={trashedMedia}
                   allFolders={allFolders}
                   retentionDays={settings.trashRetentionDays}
+                  readOnly={!canEditMedia}
                   onRestoreFolder={handleRestoreFolder}
                   onRestoreMedia={handleRestoreMedia}
                   onRestoreAll={handleRestoreAllTrash}
@@ -1605,11 +2022,73 @@ export default function App() {
                 />
               )}
 
+              {activeModule === 'team' && (
+                <TeamManagementView
+                  userId={session.user.id}
+                  userName={session.user.name}
+                  userEmail={session.user.email}
+                  userRole={effectiveWorkspaceRole}
+                  workspace={workspaceRecord}
+                  onFoldersSynced={async () => {
+                    await loadFirebaseWorkspace(session.user!.id);
+                  }}
+                  onWorkspaceJoined={async (joinRes) => {
+                    const uid = session.user!.id;
+                    loadedUidRef.current = null;
+                    setLoadedUid(null);
+                    inFlightUidRef.current = uid;
+                    try {
+                      const res = await loadFirebaseWorkspace(uid);
+                      loadedUidRef.current = uid;
+                      setLoadedUid(uid);
+                      if (res.needsOnboarding || joinRes.status === 'pending') {
+                        setRoute({ kind: 'onboarding' });
+                        syncUrlPath('/onboarding', true);
+                        showToast(
+                          `Permintaan bergabung ke ${joinRes.workspaceName} dikirim. Menunggu persetujuan Ketua Tim.`
+                        );
+                      } else {
+                        setOpenedFolderId(null);
+                        setRoute({ kind: 'workspace', module: 'folders' });
+                        syncUrlPath('/folders', true);
+                        showToast(
+                          joinRes.movedFolderCount > 0
+                            ? `Berhasil bergabung ke ${joinRes.workspaceName} & ${joinRes.movedFolderCount} folder dipindahkan.`
+                            : `Berhasil bergabung ke tim ${joinRes.workspaceName}.`
+                        );
+                      }
+                    } finally {
+                      inFlightUidRef.current = null;
+                    }
+                  }}
+                  onWorkspaceLeft={async () => {
+                    const uid = session.user!.id;
+                    loadedUidRef.current = null;
+                    setLoadedUid(null);
+                    inFlightUidRef.current = uid;
+                    try {
+                      const res = await loadFirebaseWorkspace(uid);
+                      loadedUidRef.current = uid;
+                      setLoadedUid(uid);
+                      if (res.needsOnboarding) {
+                        setRoute({ kind: 'onboarding' });
+                        syncUrlPath('/onboarding', true);
+                      }
+                    } finally {
+                      inFlightUidRef.current = null;
+                    }
+                  }}
+                  onNotify={showToast}
+                />
+              )}
+
               {activeModule === 'settings' && (
                 <SettingsView
                   settings={settings}
-                  telegramStatus={telegramStatus}
+                  telegramStatus={effectiveTelegramStatus}
                   serverRuntime={serverRuntime}
+                  userRole={effectiveWorkspaceRole}
+                  botRuntime={botRuntime}
                   onSaveSettings={handleSaveSettings}
                 />
               )}
@@ -1644,7 +2123,9 @@ export default function App() {
         adminToken={session.token || ''}
         folders={fbRawFolders.filter((f) => !f.deletedAt)}
         initialFolderId={uploadInitialFolderId}
-        telegramStatus={telegramStatus}
+        workspaceId={workspaceRecord?.id || null}
+        botUploadSeal={botRuntime.uploadSeal}
+        telegramStatus={effectiveTelegramStatus}
         onClose={() => setFbUploadOpen(false)}
         onFolderCreated={(created) => {
           setFbRawFolders((prev) => [created, ...prev]);
@@ -1666,6 +2147,7 @@ export default function App() {
         media={lightboxMedia}
         mediaList={activeMedia}
         activeFolders={activeFolders}
+        readOnly={!canEditMedia}
         onClose={() => setLightboxMedia(null)}
         onSelectMedia={(item) => setLightboxMedia(item)}
         onDownloadMedia={handleDownloadMedia}
@@ -1706,18 +2188,20 @@ export default function App() {
                 </div>
 
                 <div className="p-1.5 space-y-0.5">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setFloatingMenuOpen(false);
-                      handleOpenUpload(openedFolder.id);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Upload className="w-4 h-4 text-[#4F46E5] dark:text-[#818CF8]" />
-                    <span>Unggah Foto</span>
-                  </button>
+                  {canEditMedia && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setFloatingMenuOpen(false);
+                        handleOpenUpload(openedFolder.id);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4 text-[#4F46E5] dark:text-[#818CF8]" />
+                      <span>Unggah Foto</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1736,19 +2220,21 @@ export default function App() {
                     <span>{copiedFolderId === openedFolder.id ? 'Tautan Disalin' : 'Salin Tautan'}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setFloatingMenuOpen(false);
-                      setEditingFolder(openedFolder);
-                      setFolderModalOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Edit3 className="w-4 h-4 text-[#6B7280] dark:text-[#A1A1AA]" />
-                    <span>Edit Folder</span>
-                  </button>
+                  {canEditMedia && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setFloatingMenuOpen(false);
+                        setEditingFolder(openedFolder);
+                        setFolderModalOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#111827] dark:text-[#F4F4F5] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <Edit3 className="w-4 h-4 text-[#6B7280] dark:text-[#A1A1AA]" />
+                      <span>Edit Folder</span>
+                    </button>
+                  )}
 
                   <div className="my-1 border-t border-[#E6E8EC] dark:border-[#232329]" />
 
