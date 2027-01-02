@@ -6,6 +6,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import {
+  ArrowLeft,
   ArrowRight,
   Clock,
   Eye,
@@ -24,6 +25,7 @@ interface LoginPageProps {
   theme: ThemeMode;
   sessionNotice?: string | null;
   onDismissNotice?: () => void;
+  onBackToLanding?: () => void;
   onToggleTheme: () => void;
   onFirebaseSuccess: (session: AuthSession) => void;
 }
@@ -66,6 +68,7 @@ export function LoginPage({
   theme,
   sessionNotice,
   onDismissNotice,
+  onBackToLanding,
   onToggleTheme,
   onFirebaseSuccess,
 }: LoginPageProps) {
@@ -248,13 +251,20 @@ export function LoginPage({
 
       {/* Right Login Card Column */}
       <div className="flex-1 lg:col-span-7 flex flex-col justify-between p-5 sm:p-8 lg:p-12">
-        <div className="flex items-center justify-between lg:justify-end gap-4">
-          <div className="flex items-center gap-2.5 lg:hidden">
-            <div className="w-8 h-8 rounded-lg bg-[#111827] dark:bg-[#F4F4F5] text-white dark:text-[#111827] flex items-center justify-center">
-              <FolderKanban className="w-4 h-4" />
-            </div>
-            <span className="text-sm font-semibold tracking-tight">Mighty Share Workspace</span>
-          </div>
+        <div className="flex items-center justify-between gap-4">
+          {onBackToLanding ? (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] text-[#111827] dark:text-[#F4F4F5] hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Kembali ke halaman beranda"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Kembali</span>
+            </button>
+          ) : (
+            <div />
+          )}
 
           <button
             type="button"
@@ -276,16 +286,11 @@ export function LoginPage({
           </button>
         </div>
 
-        <div className="w-full max-w-[420px] mx-auto my-8">
-          <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 sm:p-8 space-y-6 shadow-xs">
-            <div className="space-y-1.5">
-              <h1 className="text-xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-                {authTab === 'login' ? 'Masuk ke Workspace' : 'Buat Akun Workspace'}
-              </h1>
-              <p className="text-xs text-[#6B7280] dark:text-[#71717A] leading-relaxed">
-                Masuk dengan akun Firebase atau Google Anda untuk mengelola folder dan galeri klien.
-              </p>
-            </div>
+        <div className="w-full max-w-[420px] mx-auto my-auto py-8">
+          <div className="bg-white dark:bg-[#121215] border border-[#E6E8EC] dark:border-[#232329] rounded-2xl p-6 sm:p-8 space-y-5 shadow-xs">
+            <h1 className="text-xl font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
+              {authTab === 'login' ? 'Masuk ke Workspace' : 'Buat Akun Workspace'}
+            </h1>
 
             {sessionNotice && (
               <div
@@ -294,6 +299,16 @@ export function LoginPage({
               >
                 <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                 <span>{sessionNotice}</span>
+              </div>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 px-3 py-2.5 text-xs rounded-lg bg-[#FFF1F2] text-[#BE123C] dark:bg-[#4C0519] dark:text-[#FDA4AF] border border-rose-200/80 dark:border-rose-900/60 leading-relaxed"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
               </div>
             )}
 
@@ -409,16 +424,6 @@ export function LoginPage({
                 </label>
               </div>
 
-              {error && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 px-3 py-2.5 text-xs rounded-lg bg-[#FFF1F2] text-[#BE123C] dark:bg-[#4C0519] dark:text-[#FDA4AF] border border-rose-200/80 dark:border-rose-900/60 leading-relaxed"
-                >
-                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
-                </div>
-              )}
-
               <button
                 type="submit"
                 disabled={busy}
@@ -477,10 +482,6 @@ export function LoginPage({
             </div>
           </div>
         </div>
-
-        <p className="text-center text-[11px] text-[#6B7280] dark:text-[#71717A]">
-          Mighty Share Gallery Workspace · Tautan publik /f/:slug tetap dapat diakses klien tanpa login.
-        </p>
       </div>
     </div>
   );

@@ -15,7 +15,7 @@ export function LandingLoadingScreen() {
 
         <div className="space-y-1">
           <p className="text-sm font-semibold tracking-tight text-[#111827] dark:text-[#F4F4F5]">
-            LensaArsip
+            Mighty Share
           </p>
           <p className="text-xs text-[#6B7280] dark:text-[#71717A]">
             Memuat halaman galeri...

@@ -1396,6 +1396,11 @@ export default function App() {
         theme={theme}
         sessionNotice={idleLogoutNotice}
         onDismissNotice={() => setIdleLogoutNotice(null)}
+        onBackToLanding={() => {
+          setIdleLogoutNotice(null);
+          setRoute({ kind: 'landing' });
+          syncUrlPath('/');
+        }}
         onToggleTheme={toggleTheme}
         onFirebaseSuccess={handleFirebaseSuccess}
       />
